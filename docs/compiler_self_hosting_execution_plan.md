@@ -44,6 +44,10 @@ unlock gate.
   suite. The clean Linux/Windows self-host matrix is published. Its first Linux
   run exposed a workflow ordering bug: the clean-check ran after the job wrote
   its own provenance file. The check now runs before that file is created.
+- The broad job's `ubuntu-latest` runner resolved to Ubuntu 26.04, where
+  installing `libmysqlclient-dev` attempted to configure MySQL Server 8.4 and
+  failed in its package setup. The job is now pinned to Ubuntu 24.04 to keep its
+  tested dependency environment stable.
 - The current roadmap defines full self-hosting as milestones 0–5 passing in
   CI. Its own status says compiler feature parity and cross-platform gates
   remain open.
@@ -201,9 +205,9 @@ CI pin in `go.mod`.
 
 These are fresh local runs, not clean hosted-runner proof. Gate 5 remains open
 until both pinned Linux and Windows jobs pass and their provenance artifacts
-are recorded. The first hosted Linux attempt stopped at the workflow clean-check
-before running the compiler test; the sequencing fix is pushed to the draft PR
-and must pass in the next run.
+are recorded. The first hosted Linux attempt caught the clean-check ordering
+bug; the broad suite also hit a package setup failure on Ubuntu 26.04. Both CI
+fixes are pushed to the draft PR and need to pass in the next run.
 
 ### Gate 6 — Publish the self-hosting endpoint
 
