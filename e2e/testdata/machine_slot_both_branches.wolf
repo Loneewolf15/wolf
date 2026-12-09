@@ -1,0 +1,7 @@
+var $value: int
+if (1) {
+    $value = 7
+} else {
+    $value = 9
+}
+return $value

@@ -761,10 +761,14 @@ func TestSelfHostCompiler(t *testing.T) {
 		t.Fatalf("Go bootstrap did not write the self-host toolchain manifest: %v", err)
 	}
 	cc := ""
-	// Prefer Clang for the Unix application/runtime link path. GCC remains a
-	// portable fallback on hosts where the LLVM toolchain is installed without
-	// Clang; Windows toolchains continue to use their available native linker.
-	for _, candidate := range []string{"clang", "gcc", "cc"} {
+	// Prefer Clang for the Unix application/runtime link path. Windows runners
+	// may expose an unrelated LLVM installation ahead of MinGW headers, so use
+	// UCRT GCC first there.
+	linkers := []string{"clang", "gcc", "cc"}
+	if runtime.GOOS == "windows" {
+		linkers = []string{"gcc", "clang", "cc"}
+	}
+	for _, candidate := range linkers {
 		if path, err := exec.LookPath(candidate); err == nil {
 			cc = path
 			break

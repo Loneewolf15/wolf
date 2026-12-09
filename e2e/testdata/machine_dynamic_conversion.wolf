@@ -1,0 +1,2 @@
+var $text = "42"
+return intval($text)

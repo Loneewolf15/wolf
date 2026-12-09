@@ -1,0 +1,27 @@
+# Shared scalar return corpus: fixture|expected process exit code
+machine_return_sub.wolf|8
+machine_return_sub_negative.wolf|253
+machine_return_mul.wolf|12
+machine_return_div.wolf|5
+machine_return_mod.wolf|4
+machine_return_locals.wolf|5
+machine_return_local_assignment.wolf|7
+machine_if_return.wolf|30
+machine_while_return.wolf|5
+machine_comparison_matrix.wolf|127
+machine_conversion_truthiness.wolf|37
+machine_slot_both_branches.wolf|7
+machine_slot_loop_carried.wolf|3
+machine_nested_loops.wolf|12
+machine_loop_multiple_paths.wolf|5
+machine_loop_early_return.wolf|3
+machine_function_params.wolf|7
+machine_function_nested_calls.wolf|10
+machine_function_six_args.wolf|21
+machine_function_seven_args.wolf|28
+machine_function_eight_args.wolf|36
+machine_function_nine_nested_args.wolf|45
+machine_function_recursive_factorial.wolf|120
+machine_function_if.wolf|9
+machine_function_if_false.wolf|9
+machine_function_loop.wolf|10

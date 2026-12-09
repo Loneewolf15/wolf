@@ -1,0 +1,4 @@
+func add($left: int, $right: int) -> int {
+    return $left + $right
+}
+return add(4, 3)

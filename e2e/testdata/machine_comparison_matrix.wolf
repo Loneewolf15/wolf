@@ -1,0 +1,26 @@
+var $value = 5
+var $score = 0
+if ($value == 5) {
+    $score = $score + 1
+}
+if ($value != 6) {
+    $score = $score + 2
+}
+if ($value <= 5) {
+    $score = $score + 4
+}
+if ($value >= 5) {
+    $score = $score + 8
+}
+if ($value > 4) {
+    $score = $score + 16
+}
+if ($value < 6) {
+    $score = $score + 32
+}
+if ($value > 6) {
+    $score = $score + 128
+} else {
+    $score = $score + 64
+}
+return $score

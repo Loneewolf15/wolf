@@ -1,0 +1,5 @@
+var $value: int
+while (0) {
+    $value = 8
+}
+return $value

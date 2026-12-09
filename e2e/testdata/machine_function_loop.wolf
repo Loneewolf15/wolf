@@ -1,0 +1,10 @@
+func sum_to($limit: int) -> int {
+    var $sum = 0
+    var $index = 0
+    while ($index < $limit) {
+        $sum = $sum + $index
+        $index = $index + 1
+    }
+    return $sum
+}
+return sum_to(5)

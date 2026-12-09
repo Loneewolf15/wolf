@@ -1,0 +1,9 @@
+var $left = 10
+var $right = 20
+var $answer = 0
+if ($left < $right) {
+    $answer = $left + $right
+} else {
+    $answer = $left - $right
+}
+return $answer

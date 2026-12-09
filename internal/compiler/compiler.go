@@ -1031,7 +1031,14 @@ func boolToInt(b bool) int {
 // ========== Build helpers ==========
 
 func findCC() string {
-	for _, cc := range []string{"clang", "gcc", "cc"} {
+	// The Windows runner can have a separate LLVM/Clang installation on PATH
+	// whose resource headers do not match the selected MinGW/UCRT system
+	// headers. Prefer the UCRT GCC toolchain there; keep Clang first on Unix.
+	candidates := []string{"clang", "gcc", "cc"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"gcc", "clang", "cc"}
+	}
+	for _, cc := range candidates {
 		if path, err := exec.LookPath(cc); err == nil {
 			return path
 		}

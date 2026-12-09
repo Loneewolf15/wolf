@@ -1,0 +1,7 @@
+func add($left: int, $right: int) -> int {
+    return $left + $right
+}
+func scale($value: int) -> int {
+    return $value * 2
+}
+return scale(add(2, 3))

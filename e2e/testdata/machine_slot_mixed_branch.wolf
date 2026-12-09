@@ -1,0 +1,7 @@
+var $value: int
+if (1) {
+    $value = intval("42")
+} else {
+    $value = 7
+}
+return $value

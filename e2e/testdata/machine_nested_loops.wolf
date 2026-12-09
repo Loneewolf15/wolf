@@ -1,0 +1,11 @@
+var $outer = 0
+var $total = 0
+while ($outer < 3) {
+    var $inner = 0
+    while ($inner < 4) {
+        $total = $total + 1
+        $inner = $inner + 1
+    }
+    $outer = $outer + 1
+}
+return $total
