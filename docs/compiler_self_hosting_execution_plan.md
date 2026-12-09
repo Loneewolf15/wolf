@@ -247,14 +247,59 @@ passed the Linux and Windows clean A/B/C jobs and the broad build/machine-code
 smoke job. The README now describes the current capability and recovery path
 without claiming Go or LLVM independence.
 
+## Next gate: Go-independent compiler rebuild
+
+Compiler self-hosting is now proven, but the current bootstrap still starts
+with the Go recovery CLI. The next gate keeps that recovery path available and
+proves the installed Wolf compiler can rebuild later compiler generations
+without Go.
+
+The staged approach follows the bootstrap pattern used by established
+compilers: a known stage-0 tool builds the first native compiler, then that
+compiler builds the next stage, and a later stage checks the same source again.
+The Rust Compiler Development Guide describes stage 0 as prebuilt, stage 1 as
+built from source by stage 0, stage 2 as rebuilt by stage 1, and stage 3 as a
+same-result check ([bootstrap stages](https://rustc-dev-guide.rust-lang.org/building/bootstrapping/what-bootstrapping-does.html)).
+For Wolf, the corresponding test starts with the already-supported Go
+bootstrap to create A, then blocks Go from PATH while A emits B and B emits C.
+The test also installs A and verifies it can build an application under the
+same Go-blocked environment.
+
+1. Add a cross-platform test that creates a failing `go` command early in
+   PATH, then runs installed compiler A on `src/compiler/main.wolf` with
+   `--emit-llvm --no-opt` to produce generation B's LLVM.
+2. Use B under the same Go-blocked environment to emit generation C's LLVM.
+   Keep the existing native linker and runtime manifest for turning those
+   modules into executables; neither the compiler generations nor the fixture
+   compilation may invoke Go.
+3. Run C on a known fixture and check its output. Keep the existing A/B/C
+   conformance checks and Linux/Windows clean hosted jobs.
+4. Record the exact command, result, host, and output hashes. Retain Go stage 0
+   as recovery until a Wolf-built bootstrap bundle is released and reproducibly
+   rebuilds itself on both systems.
+
+**Pass:** clean Linux and Windows jobs start from the current recovery path,
+then block Go while A emits B, B emits C, and C compiles a fixture that runs
+with the expected result. LLVM tools, native linker, and runtime bundle remain
+dependencies at this gate.
+
+**Local verification:** the complete `TestSelfHostCompiler` test passed on
+Windows with `WOLF_SELFHOST_FRESH=1`; A/B/C and fixture checks completed while
+the child compiler processes had a failing Go command at the front of PATH.
+The test also confirmed invalid syntax and unresolved names are rejected by
+all three compiler generations. Clean hosted Linux and Windows runs are still
+required before closing this gate.
+This gate closes Go independence for the compiler-generation steps, not for
+every Wolf subsystem or optional Go plugin.
+
 ## Locked roadmap after the self-host endpoint
 
 These are ordering notes only. They are not active until Gates 0–6 above pass.
 
-1. **Go-independent release path:** make the Wolf-built compiler the normal
-   compiler; prove a released bootstrap can rebuild from Wolf sources without
-   invoking Go. Retain a documented recovery artifact until the replacement
-   bootstrap is itself reproducible.
+1. **Go-independent release path:** complete the Go-independent compiler
+   rebuild gate above, then publish a platform-specific Wolf compiler bundle.
+   Retain a documented recovery artifact until the replacement bootstrap is
+   itself reproducible.
 2. **LLVM-independent backend:** grow the existing Wolf-owned machine backend
    until it covers the supported language and runtime ABI, then compare its
    behavior against LLVM on the full compiler conformance corpus before

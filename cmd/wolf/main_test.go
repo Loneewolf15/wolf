@@ -104,6 +104,21 @@ func withEnvironment(base []string, overrides map[string]string) []string {
 	return result
 }
 
+func goGuardedEnvironment(t *testing.T) []string {
+	t.Helper()
+	guardDir := t.TempDir()
+	guardName := "go"
+	guardBody := "#!/bin/sh\necho 'unexpected Go invocation' >&2\nexit 97\n"
+	if runtime.GOOS == "windows" {
+		guardName += ".cmd"
+		guardBody = "@echo unexpected Go invocation 1>&2\r\n@exit /b 97\r\n"
+	}
+	if err := os.WriteFile(filepath.Join(guardDir, guardName), []byte(guardBody), 0700); err != nil {
+		t.Fatalf("could not create Go invocation guard: %v", err)
+	}
+	return prependPath(os.Environ(), guardDir)
+}
+
 func testSelfHostHTTPRuntimeTargets(t *testing.T, nativeCompiler, manifestPath, repoRoot string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -670,6 +685,8 @@ func TestSelfHostCompiler(t *testing.T) {
 	// Next, make the Wolf-built compiler lower its complete implementation
 	// project to LLVM. This proves the self-compiler passes its own source
 	// through the native backend; llvm-as checks LLVM syntax and verifier rules.
+	// Go is blocked for all Wolf compiler generations and fixture compilation.
+	noGoEnv := goGuardedEnvironment(t)
 	selfCtx, cancelSelf := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancelSelf()
 	selfLogPath := filepath.Join(filepath.Dir(outDir), "native-selfhost.log")
@@ -680,6 +697,7 @@ func TestSelfHostCompiler(t *testing.T) {
 			"src/compiler/main.wolf", "--project", "src/compiler", "--strict", "--emit-llvm", "--no-opt",
 		)
 		compileSelf.Dir = "../.."
+		compileSelf.Env = noGoEnv
 		selfLog, err := os.Create(selfLogPath)
 		if err != nil {
 			t.Fatalf("could not create self-host diagnostics log: %v", err)
@@ -798,6 +816,7 @@ func TestSelfHostCompiler(t *testing.T) {
 			"src/compiler/main.wolf", "--project", "src/compiler", "--strict", "--emit-llvm", "--no-opt",
 		)
 		compileB.Dir = "../.."
+		compileB.Env = noGoEnv
 		bLog, err := os.Create(bLogPath)
 		if err != nil {
 			t.Fatalf("could not create generation B diagnostics log: %v", err)
@@ -1021,6 +1040,7 @@ func TestSelfHostCompiler(t *testing.T) {
 				bootstrapLinkArgs(t, string(out), exePath, objectPath))
 			runFixture := exec.CommandContext(fixtureCtx, exePath)
 			runFixture.Dir = "../.."
+			runFixture.Env = noGoEnv
 			output, err := runFixture.CombinedOutput()
 			if err != nil {
 				t.Fatalf("%s %s fixture failed at runtime: %v\n%s", generation, fixture.name, err, output)
@@ -1031,6 +1051,7 @@ func TestSelfHostCompiler(t *testing.T) {
 		for _, generation := range generations {
 			compileFixture := exec.CommandContext(fixtureCtx, generation.compiler, fixtureSource, "--project", fixtureDir, "--emit-llvm", "--no-opt")
 			compileFixture.Dir = "../.."
+			compileFixture.Env = noGoEnv
 			fixtureLLVM, err := compileFixture.Output()
 			if err != nil {
 				t.Fatalf("generation %s failed to compile %s fixture: %v", generation.name, fixture.name, err)
@@ -1052,19 +1073,7 @@ func TestSelfHostCompiler(t *testing.T) {
 		// requirement observable on both Unix and Windows.
 		launcherFixtureDir := filepath.Join(filepath.Dir(outDir), "conformance", "control_flow")
 		launcherFixture := filepath.Join(launcherFixtureDir, "control_flow.wolf")
-		goGuardDir := t.TempDir()
-		goGuardName := "go"
-		if runtime.GOOS == "windows" {
-			goGuardName += ".cmd"
-		}
-		goGuard := filepath.Join(goGuardDir, goGuardName)
-		goGuardBody := "#!/bin/sh\nexit 97\n"
-		if runtime.GOOS == "windows" {
-			goGuardBody = "@echo off\r\nexit /b 97\r\n"
-		}
-		if err := os.WriteFile(goGuard, []byte(goGuardBody), 0700); err != nil {
-			t.Fatalf("could not create Go invocation guard: %v", err)
-		}
+		launcherEnv := goGuardedEnvironment(t)
 		launcherOutput := filepath.Join(outDir, "wolf-native-app")
 		if runtime.GOOS == "windows" {
 			launcherOutput += ".exe"
@@ -1079,15 +1088,6 @@ func TestSelfHostCompiler(t *testing.T) {
 			"--project", launcherFixtureDir, "--strict", "-o", launcherOutput, launcherFixture,
 		)
 		launcherCmd.Dir = repoRoot
-		launcherEnv := make([]string, 0, len(os.Environ())+1)
-		for _, entry := range os.Environ() {
-			if !strings.HasPrefix(strings.ToUpper(entry), "PATH=") {
-				launcherEnv = append(launcherEnv, entry)
-			}
-		}
-		guardedPath := goGuardDir + string(os.PathListSeparator) + os.Getenv("PATH")
-		launcherEnv = append(launcherEnv, "PATH="+guardedPath)
-		t.Setenv("PATH", guardedPath)
 		launcherCmd.Env = launcherEnv
 		if output, err := launcherCmd.CombinedOutput(); err != nil {
 			if launcherCtx.Err() != nil {
@@ -1749,6 +1749,7 @@ func TestSelfHostCompiler(t *testing.T) {
 		if _, err := os.Stat(installedSource); err != nil {
 			t.Fatalf("clean removed project source: %v", err)
 		}
+
 	})
 
 	t.Run("api_and_cgi_runtime_targets", func(t *testing.T) {
@@ -1781,9 +1782,12 @@ func TestSelfHostCompiler(t *testing.T) {
 			t.Errorf("Go bootstrap compiler accepted %s diagnostic fixture", fixture.name)
 		}
 		for _, generation := range generations {
-			invalidCmd := exec.CommandContext(fixtureCtx, generation.compiler, invalidSource, "--project", invalidDir, "--strict", "--emit-llvm")
+			invalidCtx, cancelInvalid := context.WithTimeout(context.Background(), 30*time.Second)
+			invalidCmd := exec.CommandContext(invalidCtx, generation.compiler, invalidSource, "--project", invalidDir, "--strict", "--emit-llvm")
 			invalidCmd.Dir = "../.."
+			invalidCmd.Env = noGoEnv
 			invalidOutput, err := invalidCmd.CombinedOutput()
+			cancelInvalid()
 			if err == nil {
 				t.Errorf("generation %s accepted %s; output begins:\n%.400s", generation.name, fixture.name, invalidOutput)
 				continue
