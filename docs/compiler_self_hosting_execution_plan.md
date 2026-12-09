@@ -283,12 +283,22 @@ then block Go while A emits B, B emits C, and C compiles a fixture that runs
 with the expected result. LLVM tools, native linker, and runtime bundle remain
 dependencies at this gate.
 
-**Local verification:** the complete `TestSelfHostCompiler` test passed on
-Windows with `WOLF_SELFHOST_FRESH=1`; A/B/C and fixture checks completed while
-the child compiler processes had a failing Go command at the front of PATH.
-The test also confirmed invalid syntax and unresolved names are rejected by
-all three compiler generations. Clean hosted Linux and Windows runs are still
-required before closing this gate.
+**Status: complete.** The complete `TestSelfHostCompiler` test passed locally
+on Windows with `WOLF_SELFHOST_FRESH=1`. GitHub Actions workflow run
+[95](https://github.com/Loneewolf15/wolf/actions/runs/48238920226) passed the
+clean Linux and Windows self-host jobs and the full build/test job. The test
+also confirmed invalid syntax and unresolved names are rejected by all three
+compiler generations.
+
+Hosted provenance artifacts:
+
+- [Linux compiler self-host](https://github.com/Loneewolf15/wolf/actions/runs/48238920226/artifacts/16253034675), SHA-256 `5564b8e93c3a96b368c9d9d77cf2adf11089ed308cb014d41f412272fc6267a2`
+- [Windows compiler self-host](https://github.com/Loneewolf15/wolf/actions/runs/48238920226/artifacts/16254495859), SHA-256 `c67e8e1cbdea07252c391b7837d639b92010ff33527aea41611cb2d366ca135e`
+
+This gate proves the compiler-generation steps can proceed without Go once A
+exists. It does not remove Go from the initial stage-0 bootstrap or optional
+Go plugins, and LLVM, a native linker, and the bundled C runtime remain build
+dependencies.
 This gate closes Go independence for the compiler-generation steps, not for
 every Wolf subsystem or optional Go plugin.
 
@@ -296,10 +306,10 @@ every Wolf subsystem or optional Go plugin.
 
 These are ordering notes only. They are not active until Gates 0–6 above pass.
 
-1. **Go-independent release path:** complete the Go-independent compiler
-   rebuild gate above, then publish a platform-specific Wolf compiler bundle.
-   Retain a documented recovery artifact until the replacement bootstrap is
-   itself reproducible.
+1. **Go-independent release path:** build and publish platform-specific Wolf
+   bootstrap bundles that can create A without Go, then prove each bundle
+   rebuilds B and C on Linux and Windows. Retain a documented recovery artifact
+   until those bootstraps are reproducible.
 2. **LLVM-independent backend:** grow the existing Wolf-owned machine backend
    until it covers the supported language and runtime ABI, then compare its
    behavior against LLVM on the full compiler conformance corpus before
