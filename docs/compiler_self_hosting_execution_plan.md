@@ -331,6 +331,38 @@ These are ordering notes only. They are not active until Gates 0–6 above pass.
    behavior, then add locale-aware messaging without changing stable error
    identifiers relied on by tools and agents.
 
+## Next implementation gate: relocatable compiler installation
+
+The current `wolf install` copies the compiler and runtime, but writes absolute
+paths into the installed manifest. That ties the toolchain to the directory
+where it was first installed and prevents distributing a portable bundle.
+Rustup provides a useful packaging lesson: compiler components are host-target
+specific, and cross-compilation still requires the matching external linker
+and related tools ([components](https://rust-lang.github.io/rustup/concepts/components.html),
+[cross-compilation](https://rust-lang.github.io/rustup/cross-compilation.html)).
+Wolf should make its own compiler and runtime relocatable while accurately
+listing LLVM, linker, and system-library dependencies that remain external.
+
+1. Keep accepting existing absolute bootstrap-manifest paths.
+2. Write installed compiler and runtime paths relative to the installed
+   manifest, then resolve those paths relative to the manifest directory when
+   building or installing again.
+3. Extend the install regression to move the whole prefix, hide the original
+   bootstrap runtime, and compile and run a Wolf fixture from outside the
+   repository with Go blocked.
+4. Keep release bundles blocked until the moved-prefix test passes on clean
+   Linux and Windows runners and the remaining external linker inputs are
+   recorded per host.
+
+**Pass:** a Wolf-installed toolchain works after its directory is moved on both
+hosts, with no Go invocation. This proves compiler/runtime relocation; it does
+not yet bundle LLVM, the native linker, or third-party system libraries.
+
+**Local verification:** the complete `TestSelfHostCompiler` test passed on
+Windows with a fresh cache in 832.530 seconds, including prefix relocation,
+build and run from outside the checkout, hidden bootstrap runtime, and the Go
+invocation guard. Clean hosted Linux and Windows runs are pending.
+
 ## Execution order and stop rules
 
 Work strictly in gate order. Gate 0 is first because the current worktree is

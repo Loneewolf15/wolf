@@ -3,6 +3,18 @@
 // is launched with argv (never a command string), and output is promoted only
 // after verification and linking succeed.
 class WolfNativeBuildDriver {
+    public func resolveManifestPath($manifestPath, $path) {
+        if ($path == nil || $path == "") {
+            return $path
+        }
+        if (wolf_path_is_absolute($path) == 1) {
+            return $path
+        }
+        var $manifestDir = wolf_path_dir($manifestPath)
+        if ($manifestDir == nil || $manifestDir == "") { $manifestDir = "." }
+        return wolf_path_join($manifestDir, $path)
+    }
+
     public func sortRecords($records) {
         var $i = 1
         while ($i < count($records)) {
@@ -154,9 +166,12 @@ class WolfNativeBuildDriver {
             print("wolf install: could not read bootstrap manifest: " .. $manifestPath)
             wolf_system_exit(1)
         }
-        var $runtimeSource = $manifest["runtime_object"]
-        var $runtimeAPISource = $manifest["runtime_api_object"]
-        var $runtimeCGISource = $manifest["runtime_cgi_object"]
+        var $runtimeSourceRef = $manifest["runtime_object"]
+        var $runtimeAPISourceRef = $manifest["runtime_api_object"]
+        var $runtimeCGISourceRef = $manifest["runtime_cgi_object"]
+        var $runtimeSource = $this->resolveManifestPath($manifestPath, $runtimeSourceRef)
+        var $runtimeAPISource = $this->resolveManifestPath($manifestPath, $runtimeAPISourceRef)
+        var $runtimeCGISource = $this->resolveManifestPath($manifestPath, $runtimeCGISourceRef)
         if ($runtimeSource == nil || !wolf_file_exists($runtimeSource)) {
             print("wolf install: runtime object is missing from the bootstrap manifest")
             wolf_system_exit(1)
@@ -200,16 +215,20 @@ class WolfNativeBuildDriver {
             wolf_system_exit(1)
         }
 
-        $manifest["compiler"] = $compilerDestination
-        $manifest["runtime_object"] = $runtimeDestination
-        if ($runtimeAPISource != nil && $runtimeAPISource != "") { $manifest["runtime_api_object"] = $runtimeAPIDestination }
-        if ($runtimeCGISource != nil && $runtimeCGISource != "") { $manifest["runtime_cgi_object"] = $runtimeCGIDestination }
+        var $relativeCompilerPath = "../../bin/" .. $compilerName
+        var $relativeRuntimePath = "wolf_runtime.o"
+        var $relativeRuntimeAPIPath = "wolf_runtime_api.o"
+        var $relativeRuntimeCGIPath = "wolf_runtime_cgi.o"
+        $manifest["compiler"] = $relativeCompilerPath
+        $manifest["runtime_object"] = $relativeRuntimePath
+        if ($runtimeAPISource != nil && $runtimeAPISource != "") { $manifest["runtime_api_object"] = $relativeRuntimeAPIPath }
+        if ($runtimeCGISource != nil && $runtimeCGISource != "") { $manifest["runtime_cgi_object"] = $relativeRuntimeCGIPath }
         var $linkArgs = $manifest["link_args"]
         var $relocatedLinkArgs = []
         var $li = 0
         while ($li < count($linkArgs)) {
-            if ($linkArgs[$li] == $runtimeSource) {
-                Arrays::array_push($relocatedLinkArgs, $runtimeDestination)
+            if ($linkArgs[$li] == $runtimeSourceRef || $linkArgs[$li] == $runtimeSource) {
+                Arrays::array_push($relocatedLinkArgs, $relativeRuntimePath)
             } else {
                 Arrays::array_push($relocatedLinkArgs, $linkArgs[$li])
             }
@@ -334,10 +353,11 @@ class WolfNativeBuildDriver {
         }
         var $linker = $manifest["linker"]
         var $linkArgsTemplate = $manifest["link_args"]
-        var $scriptRuntime = $manifest["runtime_object"]
+        var $scriptRuntimeRef = $manifest["runtime_object"]
+        var $scriptRuntime = $this->resolveManifestPath($manifestPath, $scriptRuntimeRef)
         var $selectedRuntime = $scriptRuntime
-        if ($targetMode == "api") { $selectedRuntime = $manifest["runtime_api_object"] }
-        if ($targetMode == "cgi") { $selectedRuntime = $manifest["runtime_cgi_object"] }
+        if ($targetMode == "api") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_api_object"]) }
+        if ($targetMode == "cgi") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_cgi_object"]) }
         if ($linker == nil || count($linkArgsTemplate) == 0) {
             print("wolf build: bootstrap manifest is missing linker settings")
             wolf_system_exit(1)
@@ -421,7 +441,7 @@ class WolfNativeBuildDriver {
             } else if (wolf_file_basename($linkArg) == "main.o") {
                 Arrays::array_push($linkArgs, $objectPath)
                 $objectReplaced = true
-            } else if ($linkArg == $scriptRuntime) {
+            } else if ($linkArg == $scriptRuntimeRef || $linkArg == $scriptRuntime) {
                 Arrays::array_push($linkArgs, $selectedRuntime)
             } else {
                 Arrays::array_push($linkArgs, $linkArg)

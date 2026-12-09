@@ -1615,12 +1615,16 @@ func TestSelfHostCompiler(t *testing.T) {
 			t.Fatalf("installed manifest is invalid JSON: %v\n%s", err, installedManifestText)
 		}
 		installedRuntime := filepath.Join(installPrefix, "lib", "wolf", "wolf_runtime.o")
-		if installedPaths.Compiler != installedCompiler || installedPaths.RuntimeObject != installedRuntime {
+		expectedCompilerPath := "../../bin/wolf"
+		if runtime.GOOS == "windows" {
+			expectedCompilerPath += ".exe"
+		}
+		if installedPaths.Compiler != expectedCompilerPath || installedPaths.RuntimeObject != "wolf_runtime.o" {
 			t.Fatalf("installed manifest paths were not relocated: compiler=%q runtime=%q", installedPaths.Compiler, installedPaths.RuntimeObject)
 		}
 		foundInstalledRuntime := false
 		for _, arg := range installedPaths.LinkArgs {
-			if arg == installedRuntime {
+			if arg == "wolf_runtime.o" {
 				foundInstalledRuntime = true
 			}
 			if arg == runtimeObject {
@@ -1695,6 +1699,19 @@ func TestSelfHostCompiler(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(publicationObstruction, "keep.txt")); err != nil {
 			t.Fatalf("failed install damaged the pre-existing destination directory: %v", err)
 		}
+		// A package must keep working after its installation directory moves.
+		relocatedPrefix := filepath.Join(outDir, "relocated-prefix")
+		if err := os.Rename(installPrefix, relocatedPrefix); err != nil {
+			t.Fatalf("could not relocate installed compiler bundle: %v", err)
+		}
+		installPrefix = relocatedPrefix
+		installedCompiler = filepath.Join(installPrefix, "bin", "wolf")
+		if runtime.GOOS == "windows" {
+			installedCompiler += ".exe"
+		}
+		installedManifest = filepath.Join(installPrefix, "lib", "wolf", "selfhost-toolchain.json")
+		installedRuntime = filepath.Join(installPrefix, "lib", "wolf", "wolf_runtime.o")
+
 		installedProject := filepath.Join(outDir, "installed-project")
 		if err := os.RemoveAll(installedProject); err != nil {
 			t.Fatalf("could not clear installed-build fixture: %v", err)
