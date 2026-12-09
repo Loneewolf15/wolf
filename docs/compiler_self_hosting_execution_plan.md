@@ -212,11 +212,22 @@ and execution. It skipped the POSIX-only API/CGI runtime test as configured.
 Windows used Go 1.27.3 and Linux used Go 1.26.8; both differ from the Go 1.22
 CI pin in `go.mod`.
 
-These are fresh local runs, not clean hosted-runner proof. Gate 5 remains open
-until both pinned Linux and Windows jobs pass and their provenance artifacts
-are recorded. The first hosted Linux attempt caught the clean-check ordering
-bug; the broad suite also hit a package setup failure on Ubuntu 26.04. Both CI
-fixes are pushed to the draft PR and need to pass in the next run.
+#### Hosted Linux and Windows results (2026-12-08)
+
+Workflow run [92](https://github.com/Loneewolf15/wolf/actions/runs/48207630607)
+passed all three jobs from clean checkouts: broad build and test, Linux A/B/C
+self-host, and Windows A/B/C self-host. Both self-host jobs saved provenance
+artifacts with compiler hashes and test logs:
+[Linux artifact](https://github.com/Loneewolf15/wolf/actions/runs/48207630607/artifacts/16239102281),
+[Windows artifact](https://github.com/Loneewolf15/wolf/actions/runs/48207630607/artifacts/16240460181).
+The same run passed the direct machine-code bundle smoke check. This closes
+Gate 5's hosted cross-platform verification requirement.
+
+Earlier hosted runs caught and fixed three issues: a provenance file was
+created before checking checkout cleanliness; the broad job selected a newer
+Ubuntu image with incompatible system package behavior; and Windows mixed
+runner-wide Clang headers with MSYS2 headers. The final run also confirmed all
+required fixture and packaging files are included in the source snapshot.
 
 ### Gate 6 — Publish the self-hosting endpoint
 
