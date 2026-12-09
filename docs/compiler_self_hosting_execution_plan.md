@@ -41,9 +41,9 @@ unlock gate.
   emitter. The new targeted regression checks the runtime declaration, typed
   argument, and `llvm-as` acceptance.
 - The existing `build-and-test` workflow remains Ubuntu-only for the broad
-  suite. A dedicated clean Linux/Windows self-host matrix has now been added,
-  and has been published on the compiler self-host gate branch; hosted results
-  are pending.
+  suite. The clean Linux/Windows self-host matrix is published. Its first Linux
+  run exposed a workflow ordering bug: the clean-check ran after the job wrote
+  its own provenance file. The check now runs before that file is created.
 - The current roadmap defines full self-hosting as milestones 0–5 passing in
   CI. Its own status says compiler feature parity and cross-platform gates
   remain open.
@@ -201,8 +201,9 @@ CI pin in `go.mod`.
 
 These are fresh local runs, not clean hosted-runner proof. Gate 5 remains open
 until both pinned Linux and Windows jobs pass and their provenance artifacts
-are recorded. The changes are published in a draft pull request; hosted CI is
-pending.
+are recorded. The first hosted Linux attempt stopped at the workflow clean-check
+before running the compiler test; the sequencing fix is pushed to the draft PR
+and must pass in the next run.
 
 ### Gate 6 — Publish the self-hosting endpoint
 

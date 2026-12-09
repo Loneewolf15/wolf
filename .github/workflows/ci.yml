@@ -140,6 +140,10 @@ jobs:
       - name: Record bootstrap inputs
         shell: pwsh
         run: |
+          $checkoutChanges = git status --porcelain
+          if ($checkoutChanges) {
+            throw 'Hosted self-host job must start from a clean checkout.'
+          }
           "revision: $(git rev-parse HEAD)" | Set-Content compiler-bootstrap-provenance.txt
           "runner: ${{ runner.os }} ${{ runner.arch }}" | Add-Content compiler-bootstrap-provenance.txt
           go version | Add-Content compiler-bootstrap-provenance.txt
@@ -161,11 +165,6 @@ jobs:
           }
           if ($missing.Count -gt 0) {
             throw "Missing required compiler tools: $($missing -join ', ')"
-          }
-          $checkoutChanges = git status --porcelain
-          if ($checkoutChanges) {
-            $checkoutChanges | Add-Content compiler-bootstrap-provenance.txt
-            throw 'Hosted self-host job must start from a clean checkout.'
           }
           'checkout: clean' | Add-Content compiler-bootstrap-provenance.txt
 
