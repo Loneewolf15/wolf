@@ -224,7 +224,7 @@ func FindAllDeclarations(program *parser.Program) []CompletionItem {
 		if n == nil {
 			return
 		}
-		
+
 		switch node := n.(type) {
 		case *parser.FuncDecl:
 			items = append(items, CompletionItem{
@@ -289,7 +289,7 @@ func FindAllDeclarations(program *parser.Program) []CompletionItem {
 		}
 	}
 	walk(program)
-	
+
 	seen := make(map[string]bool)
 	var deduped []CompletionItem
 	for _, item := range items {
@@ -298,6 +298,6 @@ func FindAllDeclarations(program *parser.Program) []CompletionItem {
 			deduped = append(deduped, item)
 		}
 	}
-	
+
 	return deduped
 }

@@ -27,7 +27,7 @@ func Run(c *compiler.Compiler, target string, sourceFile string) error {
 
 func deployContainer(c *compiler.Compiler, sourceFile string) error {
 	fmt.Printf("Deploying %s to container...\n", sourceFile)
-	
+
 	binName := strings.TrimSuffix(filepath.Base(sourceFile), ".wolf")
 
 	// Create multi-stage Dockerfile matching Scope 1 static build
@@ -59,7 +59,7 @@ CMD ["/server"]
 	if err != nil {
 		return fmt.Errorf("failed to write Dockerfile: %w", err)
 	}
-	
+
 	fmt.Println("Building Docker image (this will compile a static musl binary inside Alpine)...")
 	cmd := exec.Command("docker", "build", "-f", "Dockerfile.deploy", "-t", "wolf-app", ".")
 	cmd.Stdout = os.Stdout
@@ -75,7 +75,7 @@ CMD ["/server"]
 
 func deployShared(c *compiler.Compiler, sourceFile string) error {
 	fmt.Printf("Deploying %s to shared hosting...\n", sourceFile)
-	
+
 	sourceBytes, err := os.ReadFile(sourceFile)
 	if err != nil {
 		return fmt.Errorf("cannot read file: %w", err)
@@ -84,30 +84,30 @@ func deployShared(c *compiler.Compiler, sourceFile string) error {
 	// Shared hosting implies CGI
 	c.Config.Target.CGI = true
 	c.Config.Target.Mode = "api"
-	
+
 	res, err := c.Build(string(sourceBytes), sourceFile)
 	if err != nil {
 		return fmt.Errorf("failed to build: %w", err)
 	}
 	binaryPath := res.OutputPath
-	
+
 	deployZip := "deploy.zip"
 	outFile, err := os.Create(deployZip)
 	if err != nil {
 		return fmt.Errorf("failed to create zip: %w", err)
 	}
 	defer outFile.Close()
-	
+
 	w := zip.NewWriter(outFile)
 	defer w.Close()
-	
+
 	// Add binary to zip
 	binFile, err := os.Open(binaryPath)
 	if err != nil {
 		return fmt.Errorf("failed to open binary: %w", err)
 	}
 	defer binFile.Close()
-	
+
 	binName := filepath.Base(binaryPath)
 	fh := &zip.FileHeader{
 		Name:   binName,
@@ -122,7 +122,7 @@ func deployShared(c *compiler.Compiler, sourceFile string) error {
 	if err != nil {
 		return fmt.Errorf("failed to write binary to zip: %w", err)
 	}
-	
+
 	// Add .htaccess for CGI routing
 	htaccessContent := fmt.Sprintf(`RewriteEngine On
 RewriteCond %%{REQUEST_FILENAME} !-f
@@ -142,7 +142,7 @@ RewriteRule ^(.*)$ %s/$1 [QSA,L]
 	if err != nil {
 		return fmt.Errorf("failed to write .htaccess to zip: %w", err)
 	}
-	
+
 	fmt.Printf("Successfully packaged %s into %s.\n", binName, deployZip)
 	fmt.Println("Upload deploy.zip to your shared host and extract it in the public_html directory.")
 	return nil

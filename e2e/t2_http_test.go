@@ -105,9 +105,9 @@ func stressTest(t *testing.T, concurrency int, fn func(t *testing.T)) {
 			// Actually, testing.T in multiple goroutines is safe for Errorf/Logf, but not Fatalf.
 			// To be safe, we wrap it in a sub-struct or just use standard error tracking.
 			// Since we're wrapping existing tests that use t.Fatalf, we must capture panics if we wrap them.
-			// Wait, the existing tests use t.Fatalf heavily. 
+			// Wait, the existing tests use t.Fatalf heavily.
 			// A better approach: we just pass a local testing.T equivalent, but let's just let them use t.Errorf or we recover panics.
-			
+
 			// For simplicity, we just execute fn(). If t.Fatalf is called, it will exit the goroutine.
 			// The WaitGroup will still be decremented if we use defer.
 			defer func() {
@@ -116,14 +116,14 @@ func stressTest(t *testing.T, concurrency int, fn func(t *testing.T)) {
 					t.Errorf("stress goroutine panicked: %v", r)
 				}
 			}()
-			
+
 			// We can't reliably intercept t.Fatalf.
 			// Let's instead rewrite the tests to use t.Errorf and return, or we accept that t.Fatalf will terminate the goroutine but the test fails.
 			fn(t)
 		}()
 	}
 	wg.Wait()
-	
+
 	if failures.Load() > 0 {
 		t.Fatalf("%d stress iterations failed", failures.Load())
 	}
@@ -480,7 +480,7 @@ func TestT2_03_DB_Query(t *testing.T) {
 			return
 		}
 		defer resp.Body.Close()
-		
+
 		// We expect 500 in CI (no DB) or 200 if DB is actually present.
 		// As long as it doesn't crash (502/Connection Refused), the API logic is proven.
 		if resp.StatusCode != 200 && resp.StatusCode != 500 {
@@ -510,7 +510,7 @@ func TestT2_04_DB_Empty(t *testing.T) {
 			return
 		}
 		defer resp.Body.Close()
-		
+
 		// We expect 500 in CI (no DB) or 404 if DB is actually present.
 		if resp.StatusCode != 404 && resp.StatusCode != 500 {
 			t.Errorf("T2-04 expected 404 or 500, got %d", resp.StatusCode)

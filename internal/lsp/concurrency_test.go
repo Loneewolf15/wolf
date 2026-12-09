@@ -70,7 +70,7 @@ func TestLSPConcurrentEvents(t *testing.T) {
 
 	// Launch concurrent changes and reads
 	var wg sync.WaitGroup
-	
+
 	// Start 10 rapid changes to trigger checkFile in background
 	wg.Add(1)
 	go func() {
@@ -92,12 +92,12 @@ func TestLSPConcurrentEvents(t *testing.T) {
 	}()
 
 	wg.Wait()
-	
+
 	// Wait a moment for background compilations to finish
 	time.Sleep(200 * time.Millisecond)
 
 	// If we got here without a race condition or panic, the synchronization logic is working!
-	
+
 	// Validate Document State Isolation
 	prog := server.handler.getProgram("file:///test.wolf")
 	if prog == nil {

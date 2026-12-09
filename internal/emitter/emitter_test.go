@@ -428,7 +428,7 @@ for $i = 0; $i < 5; $i++ {
 	$qb->get()
 }`
 	_, warnings := parseAndEmitLLVMWithWarnings(t, source)
-	
+
 	found := false
 	for _, w := range warnings {
 		if strings.Contains(w, "N+1 query detected") && strings.Contains(w, "get") {

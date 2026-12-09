@@ -69,14 +69,14 @@ func TestCompletion_UserSymbols(t *testing.T) {
 			{Text: "class MyClass {}\nfunc myFunc() {}\n$myVar = 1"},
 		},
 	})
-	
+
 	// Wait for the async parsing to complete, or just force it synchronously for the test
 	h.checkFile("/test.wolf", "class MyClass {}\nfunc myFunc() {}\n$myVar = 1")
 
 	list := h.Completion(CompletionParams{
 		TextDocumentPositionParams: TextDocumentPositionParams{
 			TextDocument: TextDocumentIdentifier{URI: "file:///test.wolf"},
-			Position: Position{Line: 3, Character: 0},
+			Position:     Position{Line: 3, Character: 0},
 		},
 	})
 

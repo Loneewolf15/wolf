@@ -2,8 +2,8 @@ package main
 
 import (
 	"fmt"
-	"wolf"
 	"io/fs"
+	"wolf"
 )
 
 func main() {

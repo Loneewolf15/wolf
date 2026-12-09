@@ -45,12 +45,12 @@ func (nr *NamespaceRewriter) Rewrite() {
 			if i == 0 {
 				continue
 			}
-			
+
 			fileDir := filepath.Dir(ast.Pos().File)
 			if fileDir == mainDir {
 				continue
 			}
-			
+
 			// Check if this directory was imported
 			dirName := filepath.Base(fileDir)
 			if importedDirs[dirName] {
@@ -201,7 +201,7 @@ func (nr *NamespaceRewriter) rewriteExpr(expr parser.Expression, imports map[str
 		} else if v, ok := e.Object.(*parser.Identifier); ok {
 			lookupName = v.Name
 		}
-		
+
 		if lookupName != "" {
 			if ns, exists := imports[lookupName]; exists {
 				// Rewrite to Identifier: "pkg1_collision_SharedName"

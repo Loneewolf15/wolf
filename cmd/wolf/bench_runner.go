@@ -26,23 +26,23 @@ var benchCmd = &cobra.Command{
 		}
 
 		targets := []string{"wolf", "c", "rust", "go", "node", "python"}
-		
+
 		var sb strings.Builder
 		sb.WriteString("# Real-World Benchmark Results\n\n")
 		sb.WriteString("100,000 requests across 150 concurrent workers.\n\n")
 		sb.WriteString("| Language | Requests/sec | Avg Latency | Max Latency | Total Time |\n")
 		sb.WriteString("|----------|--------------|-------------|-------------|------------|\n")
-		
+
 		for _, target := range targets {
 			fileName := filepath.Join(benchPath, fmt.Sprintf("results_real_%s.txt", target))
 			data, err := os.ReadFile(fileName)
 			if err != nil {
 				continue
 			}
-			
+
 			lines := strings.Split(string(data), "\n")
 			var reqs, avg, max, total string
-			
+
 			for _, line := range lines {
 				if strings.HasPrefix(line, "Req/s:") {
 					reqs = strings.TrimSpace(strings.TrimPrefix(line, "Req/s:"))

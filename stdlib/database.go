@@ -382,7 +382,7 @@ func (q *QueryBuilder) Offset(n int64) *QueryBuilder {
 func (q *QueryBuilder) buildSelect() (string, []interface{}) {
 	var sb strings.Builder
 	var args []interface{}
-	
+
 	sb.WriteString("SELECT * FROM ")
 	sb.WriteString(q.table)
 
@@ -461,7 +461,7 @@ func (q *QueryBuilder) Get() []map[string]interface{} {
 	for _, rel := range q.withRels {
 		uniqueKeys := make(map[string]struct{})
 		var keysList []string
-		
+
 		for _, row := range results {
 			if val, ok := row[rel.LocalKey]; ok && val != nil {
 				strVal := fmt.Sprintf("%v", val)
@@ -501,7 +501,7 @@ func (q *QueryBuilder) Get() []map[string]interface{} {
 		if err != nil {
 			continue
 		}
-		
+
 		var children []map[string]interface{}
 		childCols, _ := childRows.Columns()
 		for childRows.Next() {

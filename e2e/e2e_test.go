@@ -60,7 +60,7 @@ func TestEndToEnd(t *testing.T) {
 			if name != "45_package_install.wolf" && name != "46_test_runner.wolf" {
 				t.Parallel()
 			}
-			
+
 			// 55_ and 61_ through 66_ are server scripts tested by t2_http_test and t3_regression_test.
 			// They don't terminate on their own and have no .out files.
 			if strings.HasPrefix(name, "55_") || (name >= "61_" && name <= "66_z") {
@@ -185,7 +185,7 @@ func test_fail() {
 			c := compiler.New()
 			c.ProjectRoot = testdata
 			// Set OutDir exactly 3 levels deep from repo root: e2e/testdata/wolf_out_X
-			outDir := filepath.Join(testdata, "wolf_out_" + name)
+			outDir := filepath.Join(testdata, "wolf_out_"+name)
 			// defer os.RemoveAll(outDir)
 			os.MkdirAll(outDir, 0755)
 			c.OutDir = outDir
@@ -264,7 +264,7 @@ func TestEndToEndStress(t *testing.T) {
 		}
 
 		t.Run(name, func(t *testing.T) {
-			
+
 			wolfFile := filepath.Join(testdata, name)
 			outFile := filepath.Join(testdata, strings.TrimSuffix(name, ".wolf")+".out")
 
@@ -298,7 +298,7 @@ func TestEndToEndStress(t *testing.T) {
 					c.ProjectRoot = testdata
 					outDir := filepath.Join(testdata, fmt.Sprintf("wolf_out_stress_%s_%d", name, idx))
 					os.MkdirAll(outDir, 0755)
-					
+
 					// Register for cleanup at the end of the test, not inside the goroutine
 					t.Cleanup(func() { os.RemoveAll(outDir) })
 					c.OutDir = outDir
@@ -309,7 +309,7 @@ func TestEndToEndStress(t *testing.T) {
 						failures.Add(1)
 						return
 					}
-					
+
 					pathMutex.Lock()
 					if firstOutPath == "" {
 						firstOutPath = result.OutputPath
@@ -327,7 +327,7 @@ func TestEndToEndStress(t *testing.T) {
 			// Execute the compiled binary concurrently.
 			t.Logf("Stress executing %s...", name)
 			failures.Store(0)
-			
+
 			for i := 0; i < execConcurrency; i++ {
 				wg.Add(1)
 				go func() {

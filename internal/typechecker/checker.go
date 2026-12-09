@@ -98,7 +98,7 @@ type Checker struct {
 
 	// Track known DB config constants
 	dbConfigKeys map[string]bool
-	
+
 	// Track loop depth to detect DB queries inside loops (N+1)
 	loopDepth int
 }
@@ -373,14 +373,14 @@ func (c *Checker) checkExpr(expr parser.Expression) {
 		for _, na := range e.NamedArgs {
 			c.checkExpr(na.Value)
 		}
-		
+
 		// N+1 Detection: Warn if a global DB function is called inside a loop
 		if c.loopDepth > 0 {
 			if ident, ok := e.Callee.(*parser.Identifier); ok {
 				name := ident.Name
 				if name == "db_query" || name == "db_exec" || name == "db_find" || name == "db_findall" ||
 					name == "wolf_qb_select" || name == "wolf_qb_insert" || name == "wolf_qb_update" || name == "wolf_qb_delete" {
-					
+
 					fmt.Fprintf(os.Stderr, "[WOLF-WARN] N+1 detected: DB query inside loop at line %d. Use eager loading ($db->with()) instead.\n", e.Pos().Line)
 					// Also add as a compile warning so it appears in the error list
 					c.addWarning(e.Pos(), "N+1 detected: DB query '%s()' inside loop. Use eager loading ($db->with()) instead.", name)

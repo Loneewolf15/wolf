@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-
 )
 
 // Publish executes a decentralized release of a Wolf package.

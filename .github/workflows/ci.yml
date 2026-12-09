@@ -126,6 +126,7 @@ jobs:
       - name: Set up Windows compiler dependencies
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
           update: true
@@ -139,7 +140,17 @@ jobs:
 
       - name: Record bootstrap inputs
         shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
+          if ($env:MSYS2_LOCATION) {
+            $ucrtBin = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
+            if (-not (Test-Path $ucrtBin)) {
+              throw "MSYS2 UCRT64 tools directory not found: $ucrtBin"
+            }
+            $env:PATH = "$ucrtBin;$env:PATH"
+            $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
           $checkoutChanges = git status --porcelain
           if ($checkoutChanges) {
             throw 'Hosted self-host job must start from a clean checkout.'

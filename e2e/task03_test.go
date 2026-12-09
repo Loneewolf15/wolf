@@ -28,7 +28,7 @@ func TestTask03(t *testing.T) {
 
 	binPath := filepath.Join(outDir, "_task03")
 	cmd := exec.Command(binPath)
-	
+
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

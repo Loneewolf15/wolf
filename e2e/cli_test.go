@@ -26,7 +26,7 @@ func buildWolfCLI(t *testing.T) string {
 		_, filename, _, _ := runtime.Caller(0)
 		projectRoot := filepath.Join(filepath.Dir(filename), "..")
 		builtCLIBin = filepath.Join(projectRoot, "wolf_test_bin")
-		
+
 		cmd := exec.Command("go", "build", "-o", builtCLIBin, "./cmd/wolf")
 		cmd.Dir = projectRoot
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -74,7 +74,7 @@ func TestPackagerCLI_InitAdd(t *testing.T) {
 	if !strings.Contains(modStr, "module github.com/myorg/myapp") {
 		t.Errorf("wolf.mod missing expected module name. Got: %s", modStr)
 	}
-	
+
 	// Test: wolf add
 	outAdd := runWolfCLI(t, binPath, tmpDir, false, "add", "github.com/wolflang/dummy-pkg", "main")
 	if !strings.Contains(outAdd, "added github.com/wolflang/dummy-pkg @ main") {
@@ -100,10 +100,10 @@ func TestPackagerCLI_Publish(t *testing.T) {
 
 	// Publish requires git repo
 	exec.Command("git", "-C", tmpDir, "init").Run()
-	
+
 	// Init wolf.mod
 	runWolfCLI(t, binPath, tmpDir, true, "init")
-	
+
 	// Attempt publish
 	out := runWolfCLI(t, binPath, tmpDir, false, "publish")
 	// Since we don't have clean working tree, it should complain about git working directory

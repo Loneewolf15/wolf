@@ -357,7 +357,7 @@ func TestT3_07_Bug052_NullConn(t *testing.T) {
 	if !strings.Contains(string(body), "Internal Server Error") {
 		t.Fatalf("expected 500 Internal Server Error in body, got: %s", body)
 	}
-	
+
 	t.Logf("T3-07: correctly rejected null db connection with 500 error")
 }
 

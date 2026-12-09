@@ -541,4 +541,3 @@ func (f *Formatter) formatStringConcat(node *parser.StringConcat) string {
 func (f *Formatter) formatPrintExpr(node *parser.PrintExpr) string {
 	return "print(" + f.Format(node.Arg) + ")"
 }
-

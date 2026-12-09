@@ -10,9 +10,9 @@ import (
 )
 
 type DocumentState struct {
-	Program   *parser.Program
-	Resolver  *resolver.Resolver
-	Version   int
+	Program  *parser.Program
+	Resolver *resolver.Resolver
+	Version  int
 }
 
 type Handler struct {
@@ -49,11 +49,11 @@ func (h *Handler) DidOpen(params DidOpenTextDocumentParams) {
 	uri := params.TextDocument.URI
 	text := params.TextDocument.Text
 	path := uriToPath(uri)
-	
+
 	h.mu.Lock()
 	h.vfs[path] = text
 	h.mu.Unlock()
-	
+
 	go h.checkFile(path, text)
 }
 
@@ -62,11 +62,11 @@ func (h *Handler) DidChange(params DidChangeTextDocumentParams) {
 	if len(params.ContentChanges) > 0 {
 		text := params.ContentChanges[0].Text
 		path := uriToPath(uri)
-		
+
 		h.mu.Lock()
 		h.vfs[path] = text
 		h.mu.Unlock()
-		
+
 		// Simple async dispatch, in a real system we'd use debouncing/cancellation
 		go h.checkFile(path, text)
 	}
@@ -86,7 +86,7 @@ func (h *Handler) DidSave(params DidSaveTextDocumentParams) {
 func (h *Handler) checkFile(path, text string) {
 	// Run the compiler up to type checking
 	c := compiler.New()
-	
+
 	h.mu.RLock()
 	// create a copy of VFS for the compiler to avoid race conditions
 	vfsCopy := make(map[string]string)
@@ -94,11 +94,11 @@ func (h *Handler) checkFile(path, text string) {
 		vfsCopy[k] = v
 	}
 	h.mu.RUnlock()
-	
+
 	c.VFS = vfsCopy
 
 	res, _ := c.Check(text, path)
-	
+
 	h.mu.Lock()
 	if h.documents[path] == nil {
 		h.documents[path] = &DocumentState{}
@@ -407,4 +407,3 @@ func (h *Handler) getResolver(uri string) *resolver.Resolver {
 	}
 	return nil
 }
-

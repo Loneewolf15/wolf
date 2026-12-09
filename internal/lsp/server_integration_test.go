@@ -126,7 +126,7 @@ func TestLSPDidSavePublishesDiagnostics(t *testing.T) {
 	}
 	bOpenMsg, _ := json.Marshal(openNotif)
 	s.handleMessage(bOpenMsg)
-	
+
 	// Small delay to let didOpen finish
 	time.Sleep(50 * time.Millisecond)
 

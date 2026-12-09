@@ -13,7 +13,7 @@ func TestDevServerStartStop(t *testing.T) {
 	tempDir := t.TempDir()
 	dummySrc := filepath.Join(tempDir, "dummy.go")
 	dummyBin := filepath.Join(tempDir, "dummy")
-	
+
 	err := os.WriteFile(dummySrc, []byte(`
 package main
 import (
@@ -35,7 +35,7 @@ func main() {
 	}
 
 	ds := New()
-	
+
 	// Start the dummy binary
 	if err := ds.Start(dummyBin, 8080); err != nil {
 		t.Fatalf("Failed to start DevServer: %v", err)
@@ -61,7 +61,7 @@ func main() {
 	if err := ds.Restart(dummyBin, 8081); err != nil {
 		t.Fatalf("Failed to restart DevServer: %v", err)
 	}
-	
+
 	if err := ds.Stop(); err != nil {
 		t.Fatalf("Failed to stop DevServer again: %v", err)
 	}

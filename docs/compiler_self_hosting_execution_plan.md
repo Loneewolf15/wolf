@@ -44,6 +44,11 @@ unlock gate.
   suite. The clean Linux/Windows self-host matrix is published. Its first Linux
   run exposed a workflow ordering bug: the clean-check ran after the job wrote
   its own provenance file. The check now runs before that file is created.
+- The hosted Windows self-host job installed LLVM with MSYS2, but its UCRT64
+  tools directory was not on PowerShell's PATH. CI now adds the action's
+  reported MSYS2 location plus `ucrt64/bin` to the current and later steps.
+- The repository-wide formatting gate also caught older unformatted Go files.
+  Those files were formatted before rerunning the workflow.
 - The broad job's `ubuntu-latest` runner resolved to Ubuntu 26.04, where
   installing `libmysqlclient-dev` attempted to configure MySQL Server 8.4 and
   failed in its package setup. The job is now pinned to Ubuntu 24.04 to keep its

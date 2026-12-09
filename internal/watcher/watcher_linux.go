@@ -16,9 +16,8 @@ import (
 	"time"
 )
 
-
 var (
-	sysInotifyAddWatch = syscall.InotifyAddWatch
+	sysInotifyAddWatch           = syscall.InotifyAddWatch
 	logOutput          io.Writer = os.Stderr
 )
 
@@ -203,7 +202,7 @@ func (w *Watcher) Close() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.fd > 0 {
-		// Just for satisfying the interface if something expects it; 
+		// Just for satisfying the interface if something expects it;
 		// the actual safe close happens via context cancellation in Watch() which closes the os.File.
 		// However, to make w.Close() itself safe, we should really just rely on ctx.
 		return nil

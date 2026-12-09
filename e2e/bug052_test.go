@@ -29,7 +29,7 @@ func TestBug052(t *testing.T) {
 	binPath := filepath.Join(outDir, "_bug_052")
 	cmd := exec.Command(binPath)
 	cmd.Env = append(os.Environ(), "WOLF_DB_PORT=9999", "WOLF_DB_HOST=127.0.0.1", "WOLF_DB_USER=root", "WOLF_DB_PASS=", "WOLF_DB_NAME=test")
-	
+
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
