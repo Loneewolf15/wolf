@@ -42,7 +42,8 @@ unlock gate.
   argument, and `llvm-as` acceptance.
 - The existing `build-and-test` workflow remains Ubuntu-only for the broad
   suite. A dedicated clean Linux/Windows self-host matrix has now been added,
-  but its hosted result is pending because the changes have not been pushed.
+  and has been published on the compiler self-host gate branch; hosted results
+  are pending.
 - The current roadmap defines full self-hosting as milestones 0–5 passing in
   CI. Its own status says compiler feature parity and cross-platform gates
   remain open.
@@ -190,19 +191,18 @@ header pairs if either allocation fails, setting the response status to 500.
 The fresh Linux gate passed again with that guard:
 `ok wolf/cmd/wolf 264.268s`.
 
-A fresh Windows candidate checkout also passed after the allocation-failure
-guard:
-`ok wolf/cmd/wolf 965.092s`. It built compiler A/B/C, completed the compiler
-fixture and install checks, and skipped the POSIX-only API/CGI runtime test as
-configured. The candidate was cleanly assembled from the selected compiler,
-runtime, test, workflow, and roadmap files; unrelated working-tree changes were
-not included. Windows used Go 1.27.3 and Linux used Go 1.26.8; both differ
-from the Go 1.22 CI pin in `go.mod`.
+A fresh Windows candidate based on the published `main` snapshot passed after
+including the watcher fallback, native launcher, and calculator fixture:
+`ok wolf/cmd/wolf 956.178s`. It built compiler A/B/C, completed the compiler
+conformance and install checks, and verified the optimized calculator build
+and execution. It skipped the POSIX-only API/CGI runtime test as configured.
+Windows used Go 1.27.3 and Linux used Go 1.26.8; both differ from the Go 1.22
+CI pin in `go.mod`.
 
 These are fresh local runs, not clean hosted-runner proof. Gate 5 remains open
-until the repository changes are available to CI, both pinned Linux and
-Windows jobs pass, and their provenance artifacts are recorded. The Windows
-candidate passed locally, but publication and hosted CI are still pending.
+until both pinned Linux and Windows jobs pass and their provenance artifacts
+are recorded. The changes are published in a draft pull request; hosted CI is
+pending.
 
 ### Gate 6 — Publish the self-hosting endpoint
 
