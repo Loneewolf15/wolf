@@ -1,0 +1,8 @@
+func main() {
+    $filled = array_fill(0, 3, "x")
+    print(count($filled))
+    $chunked = array_chunk([1,2,3,4,5], 2)
+    print(count($chunked))
+    $mean = array_mean([10, 20, 30])
+    print($mean)
+}

@@ -12,15 +12,19 @@ import (
 
 type Server struct {
 	handler *Handler
+	stdout  *os.File
 }
 
 func NewServer() *Server {
-	return &Server{
-		handler: NewHandler(),
-	}
+	s := &Server{}
+	s.handler = NewHandler(s)
+	return s
 }
 
 func (s *Server) Start() {
+	s.stdout = os.Stdout
+	os.Stdout = os.Stderr
+
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Split(splitFunc)
 
@@ -107,6 +111,12 @@ func (s *Server) handleNotification(msg []byte, method string) {
 		}
 		json.Unmarshal(msg, &req)
 		s.handler.DidChange(req.Params)
+	case "textDocument/didSave":
+		var req struct {
+			Params DidSaveTextDocumentParams `json:"params"`
+		}
+		json.Unmarshal(msg, &req)
+		s.handler.DidSave(req.Params)
 	case "exit":
 		os.Exit(0)
 	}
@@ -124,10 +134,10 @@ func (s *Server) sendResponse(id int, result interface{}, errObj *ErrorObj) {
 
 func (s *Server) writeMessage(msg interface{}) {
 	b, _ := json.Marshal(msg)
-	fmt.Fprintf(os.Stdout, "Content-Length: %d\r\n\r\n%s", len(b), string(b))
+	fmt.Fprintf(s.stdout, "Content-Length: %d\r\n\r\n%s", len(b), string(b))
 }
 
-func SendNotification(method string, params interface{}) {
+func (s *Server) SendNotification(method string, params interface{}) {
 	notif := NotificationMessage{
 		JSONRPC: "2.0",
 		Method:  method,
@@ -135,15 +145,13 @@ func SendNotification(method string, params interface{}) {
 	bParams, _ := json.Marshal(params)
 	notif.Params = bParams
 
-	// manually build so params is not double encoded if we don't want, wait params is []byte in struct
-	// let's do a map
 	msg := map[string]interface{}{
 		"jsonrpc": "2.0",
 		"method":  method,
 		"params":  params,
 	}
 	b, _ := json.Marshal(msg)
-	fmt.Fprintf(os.Stdout, "Content-Length: %d\r\n\r\n%s", len(b), string(b))
+	fmt.Fprintf(s.stdout, "Content-Length: %d\r\n\r\n%s", len(b), string(b))
 }
 
 func splitFunc(data []byte, atEOF bool) (advance int, token []byte, err error) {

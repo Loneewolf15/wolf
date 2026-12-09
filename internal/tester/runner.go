@@ -133,8 +133,6 @@ if $failed > 0 {
 
 	c := compiler.New()
 	c.ProjectRoot = projectRoot
-	c.Verbose = true
-	// Avoid caching issues
 	c.OutDir = filepath.Join(projectRoot, "wolf_out_test_runner")
 	// defer os.RemoveAll(c.OutDir)
 
@@ -162,7 +160,20 @@ if $failed > 0 {
 	fmt.Printf("\nTotal Time: %v\n", elapsed)
 
 	if runErr != nil {
-		return fmt.Errorf("tests failed")
+		outStr := stdout.String()
+		failedCount := 0
+		if idx := strings.LastIndex(outStr, " failed"); idx != -1 {
+			// Find the last comma before " failed"
+			commaIdx := strings.LastIndex(outStr[:idx], ", ")
+			if commaIdx != -1 {
+				numStr := strings.TrimSpace(outStr[commaIdx+2 : idx])
+				fmt.Sscanf(numStr, "%d", &failedCount)
+			}
+		}
+		if failedCount > 0 {
+			return fmt.Errorf("wolf test: %d test(s) failed", failedCount)
+		}
+		return fmt.Errorf("wolf test: tests failed")
 	}
 
 	return nil

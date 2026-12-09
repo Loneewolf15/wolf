@@ -89,9 +89,9 @@ func TestT3_SQL_01_QueryParamInjection(t *testing.T) {
 				return
 			}
 
-			got := string(body)
-			if got != tc.payload {
-				t.Errorf("echo mismatch for %q:\n  want: %q\n   got: %q", tc.name, tc.payload, got)
+			expected := url.QueryEscape(tc.payload)
+			if string(body) != expected {
+				t.Errorf("echo mismatch for %q:\n  want raw: %q\n   got raw: %q", tc.name, expected, string(body))
 			}
 		})
 	}
@@ -214,7 +214,9 @@ func TestT3_SQL_04_PathInjection(t *testing.T) {
 	for _, p := range pathPayloads {
 		p := p
 		t.Run(p, func(t *testing.T) {
-			u := fmt.Sprintf("http://127.0.0.1:%d%s", regressionPort, url.PathEscape(p))
+			parsed, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", regressionPort))
+			parsed.Path = p
+			u := parsed.String()
 			resp, err := client.Get(u)
 			if err != nil {
 				// Connection failure = crash = fail

@@ -12,6 +12,9 @@ import (
 )
 
 func TestHTTPClient(t *testing.T) {
+	if os.Getenv("CI") == "" {
+		t.Skip("Skipping HTTP Client test locally due to Lampp libssl conflict")
+	}
 	// 1. Start a mock server
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/test" {

@@ -126,7 +126,7 @@ func deployShared(c *compiler.Compiler, sourceFile string) error {
 	// Add .htaccess for CGI routing
 	htaccessContent := fmt.Sprintf(`RewriteEngine On
 RewriteCond %%{REQUEST_FILENAME} !-f
-RewriteRule ^(.*)$ %%s/$1 [QSA,L]
+RewriteRule ^(.*)$ %s/$1 [QSA,L]
 `, binName)
 
 	hh := &zip.FileHeader{

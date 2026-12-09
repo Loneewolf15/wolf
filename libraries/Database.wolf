@@ -61,4 +61,66 @@ func query($query) {
     func rollBack() {
         return db_rollback($this->dbh)
     }
+
+    // ========== Query Builder ==========
+    func builder($table) {
+        // Intercepted by emitter -> wolf_qb_create
+        return nil
+    }
+
+    func with($rel_name, $local_key, $rel_table, $rel_key) {
+        // Intercepted by emitter -> wolf_qb_with
+        return $this
+    }
+
+    func where($col, $val, $op) {
+        // Intercepted by emitter -> wolf_qb_where
+        return $this
+    }
+
+    func orderBy($col, $dir) {
+        // Intercepted by emitter -> wolf_qb_order_by
+        return $this
+    }
+
+    func limit($n) {
+        // Intercepted by emitter -> wolf_qb_limit
+        return $this
+    }
+
+    func offset($n) {
+        // Intercepted by emitter -> wolf_qb_offset
+        return $this
+    }
+
+    func get() {
+        // Intercepted by emitter -> wolf_qb_get
+        return nil
+    }
+
+    func first() {
+        // Intercepted by emitter -> wolf_qb_first
+        return nil
+    }
+
+    func insert($data) {
+        // Intercepted by emitter -> wolf_qb_insert
+        return 0
+    }
+
+    func update($data) {
+        // Intercepted by emitter -> wolf_qb_update
+        return 0
+    }
+
+    func delete() {
+        // Intercepted by emitter -> wolf_qb_delete
+        return 0
+    }
+
+    func paginate($page, $per_page) {
+        // Intercepted by emitter -> wolf_qb_paginate
+        return nil
+    }
 }
+

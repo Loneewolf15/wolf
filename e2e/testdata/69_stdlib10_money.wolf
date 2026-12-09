@@ -1,0 +1,8 @@
+func main() {
+    $cents = 1234
+    print(money_format($cents, "$"))
+    $sum = money_add(1000, 234)
+    print($sum)
+    $pct = money_percentage(10000, 10.0)
+    print($pct)
+}

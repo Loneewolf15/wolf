@@ -11,6 +11,7 @@
  *
  * Build target selection (set via wolf build → -D flag):
  *   -DWOLF_BUILD_TARGET_API    → full HTTP server, Thread-Per-Core, arena pool
+ *   -DWOLF_BUILD_TARGET_CGI    → HTTP request context plus CGI adapter
  *   -DWOLF_BUILD_TARGET_SCRIPT → lightweight runtime, single arena, no HTTP engine
  *   -DWOLF_BUILD_TARGET_MCU    → no OS primitives, static heap, cooperative loop
  *
@@ -36,7 +37,7 @@
  * WOLF_BUILD_TARGET_* defines directly; use these instead.
  * ================================================================ */
 
-#if defined(WOLF_BUILD_TARGET_API)
+#if defined(WOLF_BUILD_TARGET_API) || defined(WOLF_BUILD_TARGET_CGI)
    /* Full production server stack */
 #  define WOLF_HAS_HTTP_ENGINE    1
 #  define WOLF_HAS_THREAD_POOL    1
@@ -88,6 +89,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 
 static uint8_t wolf_mcu_heap[WOLF_MCU_STATIC_HEAP_KB * 1024];
 static size_t  wolf_mcu_heap_pos = 0;

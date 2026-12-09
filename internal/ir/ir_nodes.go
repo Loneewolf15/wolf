@@ -169,6 +169,13 @@ type TryCatchStmt struct {
 
 func (*TryCatchStmt) irStmt() { _ = 0 }
 
+// SafeBlockExpr: @safe { }
+type SafeBlockExpr struct {
+	Expr Expr
+}
+
+func (*SafeBlockExpr) irExpr() { _ = 0 }
+
 // SpawnStmt: spawn fn(args...) inside a supervise module
 type SpawnStmt struct {
 	Name string // for tracking
@@ -213,6 +220,14 @@ type TraceStmt struct {
 }
 
 func (*TraceStmt) irStmt() { _ = 0 }
+
+// CronStmt implements the @cron block in WIR.
+type CronStmt struct {
+	Schedule string
+	Body     []Stmt
+}
+
+func (*CronStmt) irStmt() { _ = 0 }
 
 // MLBlockStmt implements the @ml Python block in WIR.
 type MLBlockStmt struct {

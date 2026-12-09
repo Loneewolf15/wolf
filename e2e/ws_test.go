@@ -29,7 +29,7 @@ func TestWebSocketHandshake(t *testing.T) {
 
 	// 2. Wait for server to boot with retries
 	var conn net.Conn
-	for i := 0; i < 45; i++ {
+	for i := 0; i < 120; i++ {
 		conn, err = net.Dial("tcp", "127.0.0.1:8082")
 		if err == nil {
 			break
@@ -37,7 +37,7 @@ func TestWebSocketHandshake(t *testing.T) {
 		time.Sleep(1 * time.Second)
 	}
 	if err != nil {
-		t.Fatalf("Failed to connect after 15s: %v", err)
+		t.Fatalf("Failed to connect after 120s: %v", err)
 	}
 	defer conn.Close()
 
@@ -95,7 +95,7 @@ func TestWebSocketEcho(t *testing.T) {
 
 	// Wait for server to boot with retries
 	var conn net.Conn
-	for i := 0; i < 45; i++ {
+	for i := 0; i < 120; i++ {
 		conn, err = net.Dial("tcp", "127.0.0.1:8083")
 		if err == nil {
 			break

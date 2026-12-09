@@ -15,6 +15,9 @@
 // --emit-llvm      Lower WIR to LLVM IR text format (.ll) and print to stdout.
 //                  Phase 6 of the native compilation pipeline (ADR-027).
 //                  Pipe to a file: wolf-self <file.wolf> --emit-llvm > out.ll
+// --emit-machine   Emit a standalone native executable for the direct backend.
+// --machine-target auto|linux|windows selects or detects its output target.
+// --no-opt         Skip WIR optimization (useful for fast validation/debugging).
 //
 // Hardening (Session 34):
 //   - wolf_file_list_dir returns OS readdir order (non-deterministic).
@@ -44,9 +47,17 @@ class WolfCompiler {
     public $projectDir = ""
     public $dumpWIR = false
     public $emitLLVM = false
+    public $emitMachine = false
+    public $runWIR = false
+    public $machineOutput = ""
+    public $machineTarget = "auto"
     public $dumpLiveness = false
+    public $optimize = true
+    public $captureLLVM = false
+    public $llvmOutput = ""
+    public $target = "script"
 
-    public func __construct($file, $source, $strict, $projectDir, $dumpWIR, $emitLLVM, $dumpLiveness) {
+    public func __construct($file, $source, $strict, $projectDir, $dumpWIR, $emitLLVM, $dumpLiveness, $optimize) {
         $this->file       = $file
         $this->source     = $source
         $this->strict     = $strict
@@ -54,6 +65,7 @@ class WolfCompiler {
         $this->dumpWIR    = $dumpWIR
         $this->emitLLVM   = $emitLLVM
         $this->dumpLiveness = $dumpLiveness
+        $this->optimize   = $optimize
     }
 
     // ─── Compile ───────────────────────────────────────────────────────────
@@ -64,9 +76,12 @@ class WolfCompiler {
     // so that class/func hoisting in the Resolver sees all declarations.
 
     public func Compile() {
+        var $traceCompiler = wolf_sys_getenv("WOLF_TRACE_COMPILER")
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 1 lex start") }
         // Phase 1 — Lex
         var $lexer  = new Lexer($this->source, $this->file)
         var $tokens = $lexer->Tokenize()
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 1 lex complete (" .. count($tokens) .. " tokens)") }
 
         if (count($tokens) == 0) {
             throw("wolf: lex error — no tokens produced from " .. $this->file)
@@ -84,16 +99,20 @@ class WolfCompiler {
                 print("wolf: parse error: " .. $e["message"] .. " at line " .. $e["line"])
                 $i = intval($i) + 1
             }
-            throw("wolf: parse failed — " .. $this->file)
+            // A CLI compiler must fail closed: do not lower a partial AST or
+            // return success after reporting malformed source.
+            wolf_system_exit(1)
         }
 
         // Phase 2.5 — AutoDiscover via BuildRunner
         // Only runs when --project was passed.
         if ($this->projectDir != "") {
+            if ($traceCompiler == "1") { print("[wolf-trace] phase 2.5 discovery start: " .. $this->projectDir) }
             if (wolf_dir_exists($this->projectDir)) {
                 var $buildRunner = new BuildRunner()
                 var $discoveredAsts = $buildRunner->AutoDiscover($this->projectDir, $this->file, $ast)
                 var $discoveredCount = count($discoveredAsts)
+                if ($traceCompiler == "1") { print("[wolf-trace] phase 2.5 discovery complete (" .. $discoveredCount .. " files)") }
 
                 if ($discoveredCount > 0) {
                     // Flatten discovered statements into a prefix array
@@ -134,35 +153,81 @@ class WolfCompiler {
         }
 
         // Phase 3 — Resolve (single pass over merged program)
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 3 resolve start") }
         var $resolver = new Resolver()
         $resolver->Resolve($ast)
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 3 resolve complete") }
 
         if ($this->strict) {
             var $resolveErrs = $resolver->Errors()
             var $ri = 0
+            var $hasResolveErrors = false
             while ($ri < count($resolveErrs)) {
                 var $re = $resolveErrs[$ri]
                 if ($re["level"] == "error") {
                     print("wolf: resolve error: " .. $re["message"])
+                    $hasResolveErrors = true
                 }
                 $ri = intval($ri) + 1
+            }
+            if ($hasResolveErrors) {
+                wolf_system_exit(1)
             }
         }
 
         // Phase 4 — Typecheck (single pass over merged program)
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 4 typecheck start") }
+        if (!$this->emitLLVM && !$this->emitMachine && !$this->runWIR) { print(">> Phase 4") }
         var $checker = new TypeChecker($resolver, $this->file)
         if ($this->strict) {
             $checker->SetStrictMode(true)
         }
         $checker->Check($ast)
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 4 typecheck complete") }
+        if ($this->strict) {
+            var $typeErrs = $checker->Errors()
+            var $typeIdx = 0
+            var $hasTypeErrors = false
+            while ($typeIdx < count($typeErrs)) {
+                if ($typeErrs[$typeIdx]["level"] == "error") {
+                    print("wolf: type error: " .. $typeErrs[$typeIdx]["message"])
+                    $hasTypeErrors = true
+                }
+                $typeIdx = intval($typeIdx) + 1
+            }
+            if ($hasTypeErrors) {
+                wolf_system_exit(1)
+            }
+        }
 
         // Phase 5 — WIR Builder: lower AST to Wolf Intermediate Representation
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 5 WIR start") }
+        if (!$this->emitLLVM && !$this->emitMachine && !$this->runWIR) { print(">> Phase 5") }
         var $builder = new WIRBuilder()
         var $module = $builder->build($ast)
+        if ($traceCompiler == "1") { print("[wolf-trace] phase 5 WIR complete") }
 
-        // Phase 5b - WIR Optimization (Horizon 2)
-        var $opt = new Optimizer()
-        $module = $opt->Optimize($module, $builder->varClass, $builder->typeMap)
+        // Phase 5b - WIR Optimization (Horizon 2). --dump-wir is the native
+        // analyzer/debug path and follows the bootstrap pipeline: expose raw
+        // WIR without paying for optimization. LLVM emission still optimizes.
+        if (!$this->emitLLVM && !$this->emitMachine && !$this->runWIR) { print(">> Phase 5b") }
+        if ($this->optimize && !$this->emitMachine && (!$this->dumpWIR || $this->emitLLVM)) {
+            var $opt = new Optimizer()
+            $module = $opt->Optimize($module, $builder->varClass, $builder->typeMap)
+        }
+
+        if ($this->runWIR) {
+            var $interpreter = new WIRInterpreter()
+            var $interpretedResult = $interpreter->runModule($module)
+            if ($interpreter->error != "") {
+                print("wolf: WIR interpreter error: " .. $interpreter->error)
+                wolf_system_exit(1)
+            }
+            var $resultText = "nil"
+            if ($interpretedResult != nil) { $resultText = strval($interpretedResult) }
+            print($interpreter->output .. "WIR_RESULT=" .. $resultText)
+            wolf_system_exit(0)
+        }
 
         if ($this->dumpWIR) {
             print($module->to_string_module())
@@ -182,13 +247,37 @@ class WolfCompiler {
         }
 
         // Phase 6 — LLVM IR Emission (ADR-027): lower WIR → LLVM text format (.ll)
-        if ($this->emitLLVM) {
-            var $llvmEmitter = new LLVMEmitter($module)
-            var $llvmIR = $llvmEmitter->emit()
-            print($llvmIR)
+        if ($this->emitMachine) {
+            var $machineEmitter = new MachineCodeEmitter($module)
+            var $machineTarget = $this->machineTarget
+            if ($machineTarget == "auto") {
+                if (wolf_sys_getenv("OS") == "Windows_NT") { $machineTarget = "windows" }
+                else { $machineTarget = "linux" }
+            }
+            var $machineHex = ""
+            if ($machineTarget == "linux") { $machineHex = $machineEmitter->emitLinuxX64() }
+            else if ($machineTarget == "windows") { $machineHex = $machineEmitter->emitWindowsX64() }
+            else { $machineHex = $machineEmitter->fail("wolf: --machine-target must be auto, linux, or windows") }
+            if (!wolf_file_write_hex($this->machineOutput, $machineHex)) {
+                print("wolf: failed to write machine-code executable: " .. $this->machineOutput)
+                wolf_system_exit(1)
+            }
+            if ($machineTarget == "windows") { print("wolf: emitted Windows x86_64 PE executable -> " .. $this->machineOutput) }
+            else { print("wolf: emitted Linux x86_64 ELF executable -> " .. $this->machineOutput) }
         }
 
-        if (!$this->emitLLVM) {
+        if (!$this->emitLLVM && !$this->emitMachine && !$this->runWIR) { print(">> Phase 6") }
+        if ($this->emitLLVM) {
+            if ($traceCompiler == "1") { print("[wolf-trace] phase 6 LLVM start") }
+            var $llvmEmitter = new LLVMEmitter($module)
+            $llvmEmitter->target = $this->target
+            var $llvmIR = $llvmEmitter->emit()
+            if ($traceCompiler == "1") { print("[wolf-trace] phase 6 LLVM complete") }
+            $this->llvmOutput = $llvmIR
+            if (!$this->captureLLVM && $traceCompiler != "1") { print($llvmIR) }
+        }
+
+        if (!$this->emitLLVM && !$this->emitMachine && !$this->runWIR) {
             if (!$this->dumpWIR) {
                 print("wolf: analysis complete — " .. $this->file)
                 if ($this->projectDir != "") {
@@ -201,7 +290,7 @@ class WolfCompiler {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CLI entry point
-// Usage: wolf-self <file.wolf> [--strict] [--project <dir>] [--dump-wir] [--emit-llvm]
+// Usage: wolf-self <file.wolf> [--strict] [--project <dir>] [--dump-wir] [--run-wir] [--emit-llvm] [--emit-machine <path>] [--machine-target auto|linux|windows] [--no-opt]
 // ─────────────────────────────────────────────────────────────────────────────
 func main() {
     var $argc = wolf_argc()
@@ -221,13 +310,33 @@ func main() {
         $runner->Run($projectDir)
         wolf_system_exit(0)
     }
+    if ($cmdOrFile == "build") {
+        var $driver = new WolfNativeBuildDriver()
+        $driver->Run()
+        wolf_system_exit(0)
+    }
+    if ($cmdOrFile == "clean") {
+        var $driver = new WolfNativeBuildDriver()
+        $driver->Clean()
+        wolf_system_exit(0)
+    }
+    if ($cmdOrFile == "install") {
+        var $driver = new WolfNativeBuildDriver()
+        $driver->Install()
+        wolf_system_exit(0)
+    }
 
     var $file = $cmdOrFile
     var $strict       = false
     var $projectDir   = ""
     var $dumpWIR      = false
     var $emitLLVM     = false
+    var $runWIR       = false
     var $dumpLiveness = false
+    var $optimize     = true
+    var $emitMachine  = false
+    var $machineOutput = ""
+    var $machineTarget = "auto"
 
     // Parse remaining flags
     var $argi = 2
@@ -252,8 +361,41 @@ func main() {
                     if ($arg == "--emit-llvm") {
                         $emitLLVM = true
                     } else {
-                        if ($arg == "--dump-liveness") {
-                            $dumpLiveness = true
+                        if ($arg == "--run-wir") {
+                            $runWIR = true
+                        } else {
+                        if ($arg == "--emit-machine") {
+                            var $machinePathIndex = intval($argi) + 1
+                            if ($machinePathIndex >= $argc) {
+                                print("wolf: --emit-machine requires an output path")
+                                wolf_system_exit(1)
+                            }
+                            $emitMachine = true
+                            $machineOutput = wolf_argv($machinePathIndex)
+                            $argi = intval($argi) + 1
+                        } else {
+                        if ($arg == "--machine-target") {
+                            var $targetIndex = intval($argi) + 1
+                            if ($targetIndex >= $argc) {
+                                print("wolf: --machine-target requires auto, linux, or windows")
+                                wolf_system_exit(1)
+                            }
+                            $machineTarget = wolf_argv($targetIndex)
+                            if ($machineTarget != "auto" && $machineTarget != "linux" && $machineTarget != "windows") {
+                                print("wolf: --machine-target must be auto, linux, or windows")
+                                wolf_system_exit(1)
+                            }
+                            $argi = intval($argi) + 1
+                        } else {
+                        if ($arg == "--no-opt") {
+                            $optimize = false
+                        } else {
+                            if ($arg == "--dump-liveness") {
+                                $dumpLiveness = true
+                            }
+                        }
+                        }
+                        }
                         }
                     }
                 }
@@ -269,6 +411,10 @@ func main() {
         wolf_system_exit(1)
     }
 
-    var $compiler = new WolfCompiler($file, $source, $strict, $projectDir, $dumpWIR, $emitLLVM, $dumpLiveness)
+    var $compiler = new WolfCompiler($file, $source, $strict, $projectDir, $dumpWIR, $emitLLVM, $dumpLiveness, $optimize)
+    $compiler->emitMachine = $emitMachine
+    $compiler->runWIR = $runWIR
+    $compiler->machineOutput = $machineOutput
+    $compiler->machineTarget = $machineTarget
     $compiler->Compile()
 }

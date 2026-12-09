@@ -175,4 +175,11 @@ void wolf_cgi_serve(void* handler_ptr) {
     /* CGI is a single-shot execution, gracefully exit */
     exit(0);
 }
+
+/* Shared call shape with wolf_http_serve(port, handler), used by the
+ * self-hosted LLVM emitter when compiling a source project for CGI. */
+void wolf_cgi_serve_with_port(int64_t port, void* handler_ptr) {
+    (void)port; /* CGI receives its route from the web server environment. */
+    wolf_cgi_serve(handler_ptr);
+}
 #endif /* WOLF_FREESTANDING */

@@ -1,0 +1,446 @@
+// Wolf-owned native application build orchestration.
+// The bootstrap manifest supplies the host runtime/link contract; every tool
+// is launched with argv (never a command string), and output is promoted only
+// after verification and linking succeed.
+class WolfNativeBuildDriver {
+    public func sortRecords($records) {
+        var $i = 1
+        while ($i < count($records)) {
+            var $current = $records[$i]
+            var $j = intval($i) - 1
+            var $insertAt = $i
+            while ($j >= 0) {
+                if ($records[$j] > $current) {
+                    $records[$j + 1] = $records[$j]
+                    $insertAt = $j
+                    $j = intval($j) - 1
+                } else {
+                    $j = -1
+                }
+            }
+            $records[$insertAt] = $current
+            $i = intval($i) + 1
+        }
+        return $records
+    }
+
+    public func collectProjectRecords($dir, $visited, $records) {
+        var $scan = new BuildRunner()
+        if ($scan->is_visited_dir($visited, $dir)) { return nil }
+        Arrays::array_push($visited, $dir)
+        var $entries = wolf_file_list_dir($dir)
+        if ($entries == nil) { return nil }
+        var $i = 0
+        while ($i < count($entries)) {
+            var $projectEntry = $entries[$i]
+            $i = intval($i) + 1
+            if ($projectEntry == "." || $projectEntry == ".." || $projectEntry == ".git" || $projectEntry == ".wolf-cache" || $projectEntry == ".wolf_modules" || $projectEntry == "wolf_out" || $projectEntry == "wolf_out_test_runner" || $projectEntry == "e2e" || $projectEntry == "examples" || $projectEntry == "tests" || $projectEntry == "scratch" || $projectEntry == "test_api" || $projectEntry == "bench") {
+                // Match the compiler's project discovery exclusions.
+            } else {
+                var $path = wolf_path_join($dir, $projectEntry)
+                if (wolf_dir_exists($path)) {
+                    $this->collectProjectRecords($path, $visited, $records)
+                } else if (wolf_str_ends_with($path, ".wolf")) {
+                    if (!wolf_str_ends_with($path, "_test.wolf")) {
+                        var $fileHash = wolf_file_sha256($path)
+                        Arrays::array_push($records, $path .. "\n" .. $fileHash)
+                    }
+                }
+            }
+        }
+    }
+
+    public func projectCacheKey($source, $sourceText, $project, $manifestText, $strictMode, $compilerPath, $target) {
+        var $visited = []
+        var $records = []
+        $this->collectProjectRecords($project, $visited, $records)
+        var $recordsText = ""
+        $records = $this->sortRecords($records)
+        var $i = 0
+        while ($i < count($records)) {
+            $recordsText = $recordsText .. $records[$i] .. "\n"
+            $i = intval($i) + 1
+        }
+        var $compilerHash = wolf_file_sha256($compilerPath)
+        if ($compilerHash == nil || $compilerHash == "") {
+            return ""
+        }
+        return wolf_sha256($source .. "\n" .. $sourceText .. "\n" .. $project .. "\n" .. $recordsText .. "\n" .. $manifestText .. "\n" .. $strictMode .. "\n" .. $target .. "\n" .. $compilerPath .. "\n" .. $compilerHash)
+    }
+
+    public func cleanup($tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath) {
+        if ($candidatePath != "") { wolf_file_delete($candidatePath) }
+        if ($objectPath != "") { wolf_file_delete($objectPath) }
+        if ($bitcodePath != "") { wolf_file_delete($bitcodePath) }
+        if ($llvmPath != "") { wolf_file_delete($llvmPath) }
+        if ($tempDir != "") { wolf_dir_remove_empty($tempDir) }
+    }
+
+    public func fail($message, $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath) {
+        print("wolf build: " .. $message)
+        $this->cleanup($tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        wolf_system_exit(1)
+    }
+
+    // Remove only a caller-named executable and its adjacent Wolf cache key.
+    // Requiring an explicit output avoids guessing which project files are generated.
+    public func Clean() {
+        var $argc = wolf_argc()
+        var $output = ""
+        var $i = 2
+        while ($i < $argc) {
+            var $arg = wolf_argv($i)
+            if ($arg == "-o" || $arg == "--output") {
+                var $next = intval($i) + 1
+                if ($next >= $argc) {
+                    print("wolf clean: option requires a value: " .. $arg)
+                    wolf_system_exit(1)
+                }
+                $output = wolf_argv($next)
+                $i = $next
+            } else {
+                print("wolf clean: unknown option: " .. $arg)
+                wolf_system_exit(1)
+            }
+            $i = intval($i) + 1
+        }
+        if ($output == "") {
+            print("usage: wolf clean --output <generated-executable>")
+            wolf_system_exit(1)
+        }
+        var $cachePath = $output .. ".wolf-build-key"
+        if (wolf_file_exists($output) && wolf_file_delete($output) != 1) {
+            print("wolf clean: could not remove executable: " .. $output)
+            wolf_system_exit(1)
+        }
+        if (wolf_file_exists($cachePath) && wolf_file_delete($cachePath) != 1) {
+            print("wolf clean: could not remove build key: " .. $cachePath)
+            wolf_system_exit(1)
+        }
+        print("wolf: cleaned generated output → " .. $output)
+    }
+
+    public func Install() {
+        var $argc = wolf_argc()
+        var $prefix = ""
+        var $manifestPath = ""
+        var $i = 2
+        while ($i < $argc) {
+            var $arg = wolf_argv($i)
+            if ($arg == "--prefix" || $arg == "--manifest") {
+                var $next = intval($i) + 1
+                if ($next >= $argc) {
+                    print("wolf install: option requires a value: " .. $arg)
+                    wolf_system_exit(1)
+                }
+                if ($arg == "--prefix") { $prefix = wolf_argv($next) }
+                else { $manifestPath = wolf_argv($next) }
+                $i = $next
+            } else {
+                print("wolf install: unknown option: " .. $arg)
+                wolf_system_exit(1)
+            }
+            $i = intval($i) + 1
+        }
+        var $windows = wolf_sys_getenv("OS") == "Windows_NT"
+        if ($prefix == "" || wolf_path_is_absolute($prefix) != 1 || $manifestPath == "") {
+            print("usage: wolf install --prefix <absolute-directory> --manifest <bootstrap-manifest>")
+            wolf_system_exit(1)
+        }
+
+        var $manifestText = wolf_file_read($manifestPath)
+        var $manifest = wolf_json_decode($manifestText)
+        if ($manifestText == nil || $manifest == nil) {
+            print("wolf install: could not read bootstrap manifest: " .. $manifestPath)
+            wolf_system_exit(1)
+        }
+        var $runtimeSource = $manifest["runtime_object"]
+        var $runtimeAPISource = $manifest["runtime_api_object"]
+        var $runtimeCGISource = $manifest["runtime_cgi_object"]
+        if ($runtimeSource == nil || !wolf_file_exists($runtimeSource)) {
+            print("wolf install: runtime object is missing from the bootstrap manifest")
+            wolf_system_exit(1)
+        }
+
+        var $binDir = wolf_path_join($prefix, "bin")
+        var $libDir = wolf_path_join(wolf_path_join($prefix, "lib"), "wolf")
+        var $compilerName = "wolf"
+        if ($windows) { $compilerName = "wolf.exe" }
+        var $compilerDestination = wolf_path_join($binDir, $compilerName)
+        var $runtimeDestination = wolf_path_join($libDir, "wolf_runtime.o")
+        var $runtimeAPIDestination = wolf_path_join($libDir, "wolf_runtime_api.o")
+        var $runtimeCGIDestination = wolf_path_join($libDir, "wolf_runtime_cgi.o")
+        var $manifestDestination = wolf_path_join($libDir, "selfhost-toolchain.json")
+        if (wolf_file_exists($compilerDestination) || wolf_file_exists($runtimeDestination) || wolf_file_exists($runtimeAPIDestination) || wolf_file_exists($runtimeCGIDestination) || wolf_file_exists($manifestDestination)) {
+            print("wolf install: destination already contains an installed toolchain; choose an empty prefix")
+            wolf_system_exit(1)
+        }
+        if (!wolf_dir_create($binDir) || !wolf_dir_create($libDir)) {
+            print("wolf install: could not create installation directories under " .. $prefix)
+            wolf_system_exit(1)
+        }
+
+        var $stageDir = wolf_build_temp_dir($prefix)
+        if ($stageDir == nil || $stageDir == "") {
+            print("wolf install: could not create a staging directory under " .. $prefix)
+            wolf_system_exit(1)
+        }
+        var $stageCompiler = wolf_path_join($stageDir, $compilerName)
+        var $stageRuntime = wolf_path_join($stageDir, "wolf_runtime.o")
+        var $stageRuntimeAPI = wolf_path_join($stageDir, "wolf_runtime_api.o")
+        var $stageRuntimeCGI = wolf_path_join($stageDir, "wolf_runtime_cgi.o")
+        var $stageManifest = wolf_path_join($stageDir, "selfhost-toolchain.json")
+        if (!wolf_file_copy(wolf_argv(0), $stageCompiler) || !wolf_file_copy($runtimeSource, $stageRuntime) || ($runtimeAPISource != nil && $runtimeAPISource != "" && !wolf_file_copy($runtimeAPISource, $stageRuntimeAPI)) || ($runtimeCGISource != nil && $runtimeCGISource != "" && !wolf_file_copy($runtimeCGISource, $stageRuntimeCGI))) {
+            wolf_file_delete($stageCompiler)
+            wolf_file_delete($stageRuntime)
+            wolf_file_delete($stageRuntimeAPI)
+            wolf_file_delete($stageRuntimeCGI)
+            wolf_dir_remove_empty($stageDir)
+            print("wolf install: could not stage compiler and runtime files")
+            wolf_system_exit(1)
+        }
+
+        $manifest["compiler"] = $compilerDestination
+        $manifest["runtime_object"] = $runtimeDestination
+        if ($runtimeAPISource != nil && $runtimeAPISource != "") { $manifest["runtime_api_object"] = $runtimeAPIDestination }
+        if ($runtimeCGISource != nil && $runtimeCGISource != "") { $manifest["runtime_cgi_object"] = $runtimeCGIDestination }
+        var $linkArgs = $manifest["link_args"]
+        var $relocatedLinkArgs = []
+        var $li = 0
+        while ($li < count($linkArgs)) {
+            if ($linkArgs[$li] == $runtimeSource) {
+                Arrays::array_push($relocatedLinkArgs, $runtimeDestination)
+            } else {
+                Arrays::array_push($relocatedLinkArgs, $linkArgs[$li])
+            }
+            $li = intval($li) + 1
+        }
+        $manifest["link_args"] = $relocatedLinkArgs
+        var $installedManifest = wolf_json_encode($manifest)
+        if ($installedManifest == nil || !wolf_file_write($stageManifest, $installedManifest)) {
+            wolf_file_delete($stageCompiler)
+            wolf_file_delete($stageRuntime)
+            wolf_file_delete($stageRuntimeAPI)
+            wolf_file_delete($stageRuntimeCGI)
+            wolf_file_delete($stageManifest)
+            wolf_dir_remove_empty($stageDir)
+            print("wolf install: could not write relocated toolchain manifest")
+            wolf_system_exit(1)
+        }
+
+        var $publishOK = intval(wolf_file_replace($stageRuntime, $runtimeDestination)) == 1
+        if ($publishOK && $runtimeAPISource != nil && $runtimeAPISource != "") { $publishOK = intval(wolf_file_replace($stageRuntimeAPI, $runtimeAPIDestination)) == 1 }
+        if ($publishOK && $runtimeCGISource != nil && $runtimeCGISource != "") { $publishOK = intval(wolf_file_replace($stageRuntimeCGI, $runtimeCGIDestination)) == 1 }
+        if ($publishOK) { $publishOK = intval(wolf_file_replace($stageCompiler, $compilerDestination)) == 1 }
+        if ($publishOK) { $publishOK = intval(wolf_file_replace($stageManifest, $manifestDestination)) == 1 }
+        if (!$publishOK) {
+            wolf_file_delete($compilerDestination)
+            wolf_file_delete($runtimeDestination)
+            wolf_file_delete($runtimeAPIDestination)
+            wolf_file_delete($runtimeCGIDestination)
+            wolf_file_delete($manifestDestination)
+            wolf_file_delete($stageCompiler)
+            wolf_file_delete($stageRuntime)
+            wolf_file_delete($stageManifest)
+            wolf_dir_remove_empty($stageDir)
+            print("wolf install: could not publish the complete toolchain")
+            wolf_system_exit(1)
+        }
+        wolf_dir_remove_empty($stageDir)
+        print("wolf: installed compiler → " .. $compilerDestination)
+        print("wolf: installed manifest → " .. $manifestDestination)
+    }
+
+    public func Run() {
+        var $argc = wolf_argc()
+        var $source = ""
+        var $project = ""
+        var $output = ""
+        var $manifestPath = wolf_path_join("wolf_out", "selfhost-toolchain.json")
+        var $targetMode = "script"
+        var $strict = false
+        var $strictMode = "non-strict"
+        var $i = 2
+        while ($i < $argc) {
+            var $arg = wolf_argv($i)
+            if ($arg == "--strict") {
+                $strict = true
+                $strictMode = "strict"
+            } else if ($arg == "--project" || $arg == "-o" || $arg == "--manifest" || $arg == "--target") {
+                var $next = intval($i) + 1
+                if ($next >= $argc) {
+                    print("wolf build: option requires a value: " .. $arg)
+                    wolf_system_exit(1)
+                }
+                if ($arg == "--project") {
+                    $project = wolf_argv($next)
+                } else if ($arg == "--manifest") {
+                    $manifestPath = wolf_argv($next)
+                } else if ($arg == "--target") {
+                    $targetMode = wolf_argv($next)
+                } else {
+                    $output = wolf_argv($next)
+                }
+                $i = $next
+            } else if (wolf_str_starts_with($arg, "-")) {
+                print("wolf build: unknown option: " .. $arg)
+                wolf_system_exit(1)
+            } else if ($source == "") {
+                $source = $arg
+            } else {
+                print("wolf build: expected exactly one source file")
+                wolf_system_exit(1)
+            }
+            $i = intval($i) + 1
+        }
+
+        if ($source == "" || !wolf_str_ends_with($source, ".wolf")) {
+            print("usage: wolf build [--target script|api|cgi] [--strict] [--project dir] [--manifest file] [-o output] <source.wolf>")
+            wolf_system_exit(1)
+        }
+        if ($targetMode != "script" && $targetMode != "api" && $targetMode != "cgi") {
+            print("wolf build: unsupported target '" .. $targetMode .. "' (choose script, api, or cgi)")
+            wolf_system_exit(1)
+        }
+        if ($project == "") { $project = wolf_path_dir($source) }
+        if ($output == "") {
+            if (wolf_sys_getenv("OS") == "Windows_NT") {
+                $output = $source .. ".exe"
+            } else {
+                $output = $source .. ".out"
+            }
+        }
+
+        var $sourceText = wolf_file_read($source)
+        if ($sourceText == nil || $sourceText == "") {
+            print("wolf build: cannot read source: " .. $source)
+            wolf_system_exit(1)
+        }
+        var $manifestText = wolf_file_read($manifestPath)
+        if ($manifestText == nil || $manifestText == "") {
+            print("wolf build: cannot read bootstrap manifest: " .. $manifestPath)
+            wolf_system_exit(1)
+        }
+        var $manifest = wolf_json_decode($manifestText)
+        if ($manifest == nil) {
+            print("wolf build: invalid bootstrap manifest: " .. $manifestPath)
+            wolf_system_exit(1)
+        }
+        var $target = $manifest["os"] .. "/" .. $manifest["arch"]
+        var $hostTarget = wolf_host_target()
+        if ($target != $hostTarget) {
+            print("wolf build: toolchain manifest targets " .. $target .. ", but this compiler runs on " .. $hostTarget)
+            wolf_system_exit(1)
+        }
+        var $linker = $manifest["linker"]
+        var $linkArgsTemplate = $manifest["link_args"]
+        var $scriptRuntime = $manifest["runtime_object"]
+        var $selectedRuntime = $scriptRuntime
+        if ($targetMode == "api") { $selectedRuntime = $manifest["runtime_api_object"] }
+        if ($targetMode == "cgi") { $selectedRuntime = $manifest["runtime_cgi_object"] }
+        if ($linker == nil || count($linkArgsTemplate) == 0) {
+            print("wolf build: bootstrap manifest is missing linker settings")
+            wolf_system_exit(1)
+        }
+        if ($selectedRuntime == nil || $selectedRuntime == "" || !wolf_file_exists($selectedRuntime)) {
+            print("wolf build: " .. $targetMode .. " runtime is not available in this bootstrap manifest; rebuild the compiler with a host toolchain that supports that target")
+            wolf_system_exit(1)
+        }
+
+        var $compilerPath = wolf_argv(0)
+        var $cacheKey = $this->projectCacheKey($source, $sourceText, $project, $manifestText, $strictMode .. ":" .. $targetMode, $compilerPath, $target .. ":" .. $targetMode)
+        if ($cacheKey == "") {
+            print("wolf build: could not fingerprint the running compiler executable")
+            wolf_system_exit(1)
+        }
+        var $cachePath = $output .. ".wolf-build-key"
+        if (wolf_file_exists($output) && wolf_file_exists($cachePath)) {
+            var $previousKey = wolf_file_read($cachePath)
+            if ($previousKey == $cacheKey) {
+                print("wolf: up to date → " .. $output)
+                return nil
+            }
+        }
+
+        var $compiler = new WolfCompiler($source, $sourceText, $strict, $project, false, true, false, true)
+        $compiler->captureLLVM = true
+        $compiler->target = $targetMode
+        $compiler->Compile()
+        var $llvmText = $compiler->llvmOutput
+        if (!wolf_str_starts_with($llvmText, "; ModuleID = '")) {
+            print("wolf build: compiler did not produce a clean LLVM module")
+            wolf_system_exit(1)
+        }
+
+        var $outputDir = wolf_path_dir($output)
+        if ($outputDir == nil || $outputDir == "") { $outputDir = "." }
+        var $tempDir = wolf_build_temp_dir($outputDir)
+        if ($tempDir == nil || $tempDir == "") {
+            print("wolf build: could not create a private temporary build directory")
+            wolf_system_exit(1)
+        }
+        var $llvmPath = wolf_path_join($tempDir, "program.ll")
+        var $bitcodePath = wolf_path_join($tempDir, "program.bc")
+        var $objectPath = wolf_path_join($tempDir, "program.o")
+        var $candidateName = "c"
+        if (wolf_sys_getenv("OS") == "Windows_NT") { $candidateName = "c.exe" }
+        var $candidatePath = wolf_path_join($tempDir, $candidateName)
+        if (!wolf_file_write($llvmPath, $llvmText)) {
+            $this->fail("could not write temporary LLVM module", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+
+        var $args = []
+        Arrays::array_push($args, $llvmPath)
+        Arrays::array_push($args, "-o")
+        Arrays::array_push($args, $bitcodePath)
+        if (intval(wolf_process_run("llvm-as", $args)) != 0) {
+            $this->fail("LLVM verification failed (llvm-as)", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+
+        $args = []
+        Arrays::array_push($args, "-filetype=obj")
+        Arrays::array_push($args, "-relocation-model=pic")
+        Arrays::array_push($args, "-o")
+        Arrays::array_push($args, $objectPath)
+        Arrays::array_push($args, $bitcodePath)
+        if (intval(wolf_process_run("llc", $args)) != 0) {
+            $this->fail("native code generation failed (llc)", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+
+        var $linkArgs = []
+        var $outputReplaced = false
+        var $objectReplaced = false
+        var $li = 0
+        while ($li < count($linkArgsTemplate)) {
+            var $linkArg = $linkArgsTemplate[$li]
+            if ($linkArg == "-o") {
+                Arrays::array_push($linkArgs, "-o")
+                Arrays::array_push($linkArgs, $candidatePath)
+                $outputReplaced = true
+                $li = intval($li) + 1
+            } else if (wolf_file_basename($linkArg) == "main.o") {
+                Arrays::array_push($linkArgs, $objectPath)
+                $objectReplaced = true
+            } else if ($linkArg == $scriptRuntime) {
+                Arrays::array_push($linkArgs, $selectedRuntime)
+            } else {
+                Arrays::array_push($linkArgs, $linkArg)
+            }
+            $li = intval($li) + 1
+        }
+        if (!$outputReplaced || !$objectReplaced) {
+            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+        if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
+            $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+        if (intval(wolf_file_replace($candidatePath, $output)) != 1) {
+            $this->fail("could not atomically install executable at " .. $output, $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        }
+        if (!wolf_file_write($cachePath, $cacheKey)) {
+            print("wolf build: warning: could not update incremental build key")
+        }
+        $this->cleanup($tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        print("wolf: built → " .. $output)
+    }
+}

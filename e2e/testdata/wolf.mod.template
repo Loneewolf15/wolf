@@ -1,0 +1,5 @@
+module e2e-tests
+
+require (
+    file://{PWD}/dummy_pkg_repo main
+)

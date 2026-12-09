@@ -26,6 +26,7 @@ class BuildRunner {
 
     public func AutoDiscoverWithVisited($dir, $mainFile, $visited) {
         var $discovered = []
+        var $traceCompiler = wolf_sys_getenv("WOLF_TRACE_COMPILER")
 
         // Guard: reject directories we've already entered (symlink cycle protection)
         if ($this->is_visited_dir($visited, $dir)) {
@@ -47,7 +48,7 @@ class BuildRunner {
 
             var $fullPath = wolf_path_join($dir, $dirEntry)
 
-            if ($dirEntry == ".git" || $dirEntry == ".wolf_modules" || $dirEntry == "wolf_out" || $dirEntry == "wolf_out_test_runner" || $dirEntry == "e2e" || $dirEntry == "examples" || $dirEntry == "tests" || $dirEntry == "scratch" || $dirEntry == "test_api" || $dirEntry == "bench") {
+            if ($dirEntry == "." || $dirEntry == ".." || $dirEntry == ".git" || $dirEntry == ".wolf-cache" || $dirEntry == ".wolf_modules" || $dirEntry == "wolf_out" || $dirEntry == "wolf_out_test_runner" || $dirEntry == "e2e" || $dirEntry == "examples" || $dirEntry == "tests" || $dirEntry == "scratch" || $dirEntry == "test_api" || $dirEntry == "bench") {
                 // skip directory
             } else if (wolf_dir_exists($fullPath)) {
                 var $sub = $this->AutoDiscoverWithVisited($fullPath, $mainFile, $visited)
@@ -64,9 +65,13 @@ class BuildRunner {
                     if (wolf_str_ends_with($fullPath, "_test.wolf")) {
                         // skip
                     } else {
-                        if ($fullPath == $mainFile) {
+                        // Compare path components through the runtime helpers:
+                        // wolf_path_join uses native separators, while the CLI
+                        // may supply the same path with forward slashes on Windows.
+                        if (wolf_path_dir($fullPath) == wolf_path_dir($mainFile) && wolf_file_basename($fullPath) == wolf_file_basename($mainFile)) {
                             // skip
                         } else {
+                            if ($traceCompiler == "1") { print("[wolf-trace] parse start: " .. $fullPath) }
                             var $src = wolf_file_read($fullPath)
                             if ($src == nil) {
                                 print("wolf: warning: cannot read discovered file — " .. $fullPath)
@@ -75,6 +80,7 @@ class BuildRunner {
                                 var $toks = $lx->Tokenize()
                                 var $pr = new Parser($toks, $fullPath, $src)
                                 var $fileAst = $pr->Parse()
+                                if ($traceCompiler == "1") { print("[wolf-trace] parse complete: " .. $fullPath .. " (" .. count($toks) .. " tokens)") }
                                 if (count($pr->Errors()) > 0) {
                                     print("PARSE ERROR in " .. $fullPath .. ": " .. $pr->Errors()[0]["message"])
                                     wolf_system_exit(1)
@@ -93,10 +99,10 @@ class BuildRunner {
     public func AutoDiscover($dir, $mainFile, $mainAST) {
         var $hasImports = false
         if ($mainAST != nil) {
-            var $n = count($mainAST->stmts)
+            var $n = count($mainAST->statements)
             var $i = 0
             while ($i < $n) {
-                var $stmt = $mainAST->stmts[$i]
+                var $stmt = $mainAST->statements[$i]
                 if ($stmt->type == "ImportStmt") {
                     $hasImports = true
                     // Break doesn't exist natively for while? So we just break with $i=$n
@@ -130,10 +136,10 @@ class BuildRunner {
     public func crawlRecursive($program, $currentFile, $projectRoot, $asts, $visitedPaths, $importStack) {
         var $currentDir = wolf_path_dir($currentFile)
 
-        var $n = count($program->stmts)
+        var $n = count($program->statements)
         var $i = 0
         while ($i < $n) {
-            var $stmt = $program->stmts[$i]
+            var $stmt = $program->statements[$i]
             $i = intval($i) + 1
 
             if ($stmt->type == "ImportStmt") {

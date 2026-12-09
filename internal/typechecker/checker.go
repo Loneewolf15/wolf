@@ -6,6 +6,8 @@ package typechecker
 
 import (
 	"fmt"
+	"os"
+	"strings"
 
 	"wolf/internal/lexer"
 	"wolf/internal/parser"
@@ -96,6 +98,9 @@ type Checker struct {
 
 	// Track known DB config constants
 	dbConfigKeys map[string]bool
+	
+	// Track loop depth to detect DB queries inside loops (N+1)
+	loopDepth int
 }
 
 // New creates a new Checker.
@@ -167,25 +172,65 @@ func (c *Checker) checkStmt(stmt parser.Statement) {
 		c.checkStmt(s.Init)
 		c.checkExpr(s.Condition)
 		c.checkStmt(s.Update)
+		c.loopDepth++
 		c.checkBlock(s.Body)
+		c.loopDepth--
 		c.checkN1InLoop(s.Body, s.Pos())
 
 	case *parser.ForeachStmt:
 		c.checkExpr(s.Iterable)
+		c.loopDepth++
 		c.checkBlock(s.Body)
+		c.loopDepth--
 		c.checkN1InLoop(s.Body, s.Pos())
 
 	case *parser.WhileStmt:
 		c.checkExpr(s.Condition)
+		c.loopDepth++
 		c.checkBlock(s.Body)
+		c.loopDepth--
 		c.checkN1InLoop(s.Body, s.Pos())
 
 	case *parser.MatchStmt:
 		c.checkExpr(s.Subject)
+
+		hasWildcard := false
+		enumNames := make(map[string]bool)
+		matchedVariants := make(map[string]bool)
+
 		for _, arm := range s.Arms {
 			c.checkExpr(arm.Pattern)
+
+			switch p := arm.Pattern.(type) {
+			case *parser.Wildcard:
+				hasWildcard = true
+			case *parser.EnumAccess:
+				enumNames[p.Enum] = true
+				matchedVariants[p.Variant] = true
+			}
+
 			for _, bodyStmt := range arm.Body {
 				c.checkStmt(bodyStmt)
+			}
+		}
+
+		if len(enumNames) > 1 {
+			c.addError(s.Pos(), "mixed enum types in match statement")
+		} else if len(enumNames) == 1 && !hasWildcard {
+			var enumName string
+			for name := range enumNames {
+				enumName = name
+			}
+			if enumDecl, ok := c.resolver.GetEnum(enumName); ok {
+				var missing []string
+				for _, v := range enumDecl.Variants {
+					if !matchedVariants[v] {
+						missing = append(missing, enumName+"::"+v)
+					}
+				}
+				if len(missing) > 0 {
+					c.addError(s.Pos(), "non-exhaustive match: missing variant(s) %s", strings.Join(missing, ", "))
+				}
 			}
 		}
 
@@ -200,6 +245,9 @@ func (c *Checker) checkStmt(stmt parser.Statement) {
 		c.checkBlock(s.Body)
 
 	case *parser.SuperviseBlockStmt:
+		c.checkBlock(s.Body)
+
+	case *parser.CronBlockStmt:
 		c.checkBlock(s.Body)
 
 	case *parser.TraceBlockStmt:
@@ -325,6 +373,20 @@ func (c *Checker) checkExpr(expr parser.Expression) {
 		for _, na := range e.NamedArgs {
 			c.checkExpr(na.Value)
 		}
+		
+		// N+1 Detection: Warn if a global DB function is called inside a loop
+		if c.loopDepth > 0 {
+			if ident, ok := e.Callee.(*parser.Identifier); ok {
+				name := ident.Name
+				if name == "db_query" || name == "db_exec" || name == "db_find" || name == "db_findall" ||
+					name == "wolf_qb_select" || name == "wolf_qb_insert" || name == "wolf_qb_update" || name == "wolf_qb_delete" {
+					
+					fmt.Fprintf(os.Stderr, "[WOLF-WARN] N+1 detected: DB query inside loop at line %d. Use eager loading ($db->with()) instead.\n", e.Pos().Line)
+					// Also add as a compile warning so it appears in the error list
+					c.addWarning(e.Pos(), "N+1 detected: DB query '%s()' inside loop. Use eager loading ($db->with()) instead.", name)
+				}
+			}
+		}
 
 	case *parser.PropertyAccess:
 		c.checkExpr(e.Object)
@@ -354,6 +416,9 @@ func (c *Checker) checkExpr(expr parser.Expression) {
 
 	case *parser.AsyncExpr:
 		c.checkBlock(e.Body)
+
+	case *parser.SafeBlockExpr:
+		c.checkExpr(e.Expr)
 
 	case *parser.AwaitExpr:
 		c.checkExpr(e.Expr)

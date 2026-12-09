@@ -884,6 +884,7 @@ static int wolf_engine_build_response(WolfConnCtx* ctx, char** out_buf, int* out
         {"X-Frame-Options",         "DENY"},
         {"X-XSS-Protection",        "1; mode=block"},
         {"Referrer-Policy",         "strict-origin-when-cross-origin"},
+        {"Content-Security-Policy", "default-src 'self'; base-uri 'self'; frame-ancestors 'none';"},
     };
     int n_sec = (int)(sizeof(security_headers) / sizeof(security_headers[0]));
     for (int s = 0; s < n_sec; s++) {
@@ -1141,6 +1142,12 @@ static void wolf_engine_handle_offloaded(void* ctx_ptr, int worker_id) {
             ctx->status_code = 500;
         } else if (setjmp(ctx->oom_jump) == 0) {
             fn(closure->env, ctx_id, ctx_id);
+            /* BUG-052: check thread-local error after handler */
+            if (wolf_has_error()) {
+                ctx->status_code = 500;
+                ctx->res_body = "500 Internal Server Error (DB pool exhausted / query corrupted)";
+                fprintf(stderr, "[WOLF-HTTP] 500 Internal Server Error: %s\n", wolf_get_error());
+            }
         } else {
             ctx->status_code = 500;
             ctx->res_body = "500 Internal Server Error (OOM)";
@@ -1404,6 +1411,51 @@ static void on_recv_complete(int client_fd, void* ctx_ptr, int bytes_read) {
         ctx->res_header_vals[1] = "*";
         ctx->res_header_count = 2;
         /* Send health response inline (no handler needed) */
+        {
+            char* hbuf = NULL; int hlen = 0;
+            wolf_engine_build_response(ctx, &hbuf, &hlen);
+            if (hbuf && hlen > 0)
+                wolf_uring_submit_send(core->sentinel->uring, client_fd, hbuf, hlen, on_send_complete, ctx, ctx->arena);
+            else
+                on_send_complete(client_fd, ctx, -1);
+        }
+        return;
+    }
+
+    /* GET /dash Telemetry Dashboard */
+    if (ctx->method && strcmp(ctx->method, "GET") == 0 && ctx->path && strcmp(ctx->path, "/dash") == 0) {
+        char dash_buf[8192];
+        char* p = dash_buf;
+        char* end = dash_buf + sizeof(dash_buf) - 1;
+        *p++ = '[';
+        int first = 1;
+        extern wolf_metric_t wolf_metrics_registry[];
+        for (int i = 0; i < WOLF_MAX_METRICS; i++) {
+            if (atomic_load(&wolf_metrics_registry[i].key_ptr)) {
+                char buf[256];
+                int n = snprintf(buf, sizeof(buf), "%s{\"name\":\"%s\",\"count\":%lld}",
+                    first ? "" : ",",
+                    wolf_metrics_registry[i].name,
+                    (long long)atomic_load(&wolf_metrics_registry[i].count));
+                if (n > 0 && p + n < end) {
+                    memcpy(p, buf, n);
+                    p += n;
+                }
+                first = 0;
+            }
+        }
+        if (p < end) *p++ = ']';
+        *p = '\0';
+        
+        ctx->res_body = wolf_arena_strdup(ctx->arena, dash_buf);
+        ctx->status_code = 200;
+        ctx->res_header_keys[0] = "Content-Type";
+        ctx->res_header_vals[0] = "application/json";
+        ctx->res_header_keys[1] = "Access-Control-Allow-Origin";
+        ctx->res_header_vals[1] = "*";
+        ctx->res_header_count = 2;
+        
+        /* Send dash response inline (no handler needed) */
         {
             char* hbuf = NULL; int hlen = 0;
             wolf_engine_build_response(ctx, &hbuf, &hlen);

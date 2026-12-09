@@ -1,0 +1,5 @@
+start
+inside safe 1 (should fail)
+result1=false
+inside safe 2 (should succeed)
+result2=42

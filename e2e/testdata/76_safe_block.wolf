@@ -1,0 +1,17 @@
+// Safe Block test
+func main() {
+    print("start")
+
+    $result1 = @safe {
+        print("inside safe 1 (should fail)")
+        error("boom")
+        return 42
+    }
+    print("result1=" .. $result1)
+
+    $result2 = @safe {
+        print("inside safe 2 (should succeed)")
+        return 42
+    }
+    print("result2=" .. $result2)
+}

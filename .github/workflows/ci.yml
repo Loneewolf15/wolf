@@ -9,6 +9,19 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: wolftest
+          MYSQL_DATABASE: wolftest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     steps:
       - uses: actions/checkout@v4
 
@@ -28,6 +41,7 @@ jobs:
           sudo apt-get install -y \
             clang \
             llvm \
+            liburing-dev \
             libcurl4-openssl-dev \
             libsodium-dev \
             libhiredis-dev \
@@ -48,7 +62,18 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Build Wolf compiler for direct machine-code checks
+        run: go run ./cmd/wolf build src/compiler/main.wolf --bootstrap
+
+      - name: Verify Wolf-generated Linux machine code
+        run: bash e2e/machine_code_smoke.sh
+
       - name: Test
+        env:
+          WOLF_DB_HOST: 127.0.0.1
+          WOLF_DB_USER: root
+          WOLF_DB_PASS: wolftest
+          WOLF_DB_NAME: wolftest
         run: |
           # pythonenv tests do real pip installs (~10 min total).
           # Use -timeout 30m so they don't blow the default 10m budget.
@@ -75,3 +100,117 @@ jobs:
 
       - name: Cross-Platform Build
         run: make build-all
+
+  compiler-self-host:
+    name: Compiler self-host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux compiler dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+            libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Set up Windows compiler dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libmariadbclient
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Record bootstrap inputs
+        shell: pwsh
+        run: |
+          "revision: $(git rev-parse HEAD)" | Set-Content compiler-bootstrap-provenance.txt
+          "runner: ${{ runner.os }} ${{ runner.arch }}" | Add-Content compiler-bootstrap-provenance.txt
+          go version | Add-Content compiler-bootstrap-provenance.txt
+          "go directive: $(Select-String -Path go.mod -Pattern '^go ' | ForEach-Object { $_.Line })" | Add-Content compiler-bootstrap-provenance.txt
+          $missing = @()
+          $nativeLinkers = @()
+          foreach ($tool in @('llvm-as', 'opt', 'llc', 'gcc', 'clang', 'cc')) {
+            $command = Get-Command $tool -ErrorAction SilentlyContinue
+            if ($command) {
+              if ($tool -in @('gcc', 'clang', 'cc')) { $nativeLinkers += $tool }
+              "tool: $tool => $($command.Source)" | Add-Content compiler-bootstrap-provenance.txt
+              & $command.Source --version 2>&1 | Select-Object -First 2 | Add-Content compiler-bootstrap-provenance.txt
+            } elseif ($tool -in @('llvm-as', 'opt', 'llc')) {
+              $missing += $tool
+            }
+          }
+          if ($nativeLinkers.Count -eq 0) {
+            $missing += 'native C linker (gcc, clang, or cc)'
+          }
+          if ($missing.Count -gt 0) {
+            throw "Missing required compiler tools: $($missing -join ', ')"
+          }
+          $checkoutChanges = git status --porcelain
+          if ($checkoutChanges) {
+            $checkoutChanges | Add-Content compiler-bootstrap-provenance.txt
+            throw 'Hosted self-host job must start from a clean checkout.'
+          }
+          'checkout: clean' | Add-Content compiler-bootstrap-provenance.txt
+
+      - name: Install Go dependencies
+        run: go mod download
+
+      - name: Verify Wolf A/B/C compiler bootstrap
+        env:
+          WOLF_SELFHOST_FRESH: "1"
+        shell: pwsh
+        run: |
+          go test -timeout 50m ./cmd/wolf -run '^TestSelfHostCompiler$' -count=1 2>&1 |
+            Tee-Object -FilePath compiler-self-host-test.log
+          if ($LASTEXITCODE -ne 0) {
+            "test result: FAILED (exit $LASTEXITCODE)" | Add-Content compiler-bootstrap-provenance.txt
+            exit $LASTEXITCODE
+          }
+          "test result: PASSED" | Add-Content compiler-bootstrap-provenance.txt
+
+      - name: Record generated compiler hashes
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem .wolf-cache/runs -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(main|wolf-selfhost-[bc])(\.exe)?$' } |
+            Sort-Object FullName |
+            ForEach-Object {
+              $hash = Get-FileHash $_.FullName -Algorithm SHA256
+              "compiler artifact: $($_.FullName)" | Add-Content compiler-bootstrap-provenance.txt
+              "sha256: $($hash.Hash)" | Add-Content compiler-bootstrap-provenance.txt
+            }
+          Get-ChildItem .wolf-cache/runs -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(bootstrap-build|native-selfhost).*\.(log|ll)$' } |
+            ForEach-Object { "artifact: $($_.FullName)" | Add-Content compiler-bootstrap-provenance.txt }
+
+      - name: Upload compiler bootstrap provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-self-host-${{ matrix.os }}
+          path: |
+            compiler-bootstrap-provenance.txt
+            compiler-self-host-test.log
+            .wolf-cache/runs/**/bootstrap-build.log
+            .wolf-cache/runs/**/native-selfhost*.log
+            .wolf-cache/runs/**/native-selfhost*.ll
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,5 @@
+func main() {
+    print(pluralise("apple", 1))
+    print(pluralise("apple", 3))
+    print(phone_format("08012345678", "NG"))
+}

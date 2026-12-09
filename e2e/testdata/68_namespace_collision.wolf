@@ -1,0 +1,10 @@
+import "./pkg1_collision"
+import "./pkg2_collision"
+
+func main() {
+    var $p1 = pkg1_collision.SharedName()
+    print($p1)
+    
+    var $p2 = new pkg2_collision.SharedName()
+    print($p2->Identify())
+}

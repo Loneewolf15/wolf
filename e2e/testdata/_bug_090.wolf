@@ -1,0 +1,9 @@
+// BUG-090: LLVM invalid redefinition of WolfML_Exec
+// Trigger: Compiling any script with dummy API plugin (like 57_ml_bridge.wolf) on main
+// Expected: Single declaration of WolfML_Exec, successful LLVM compile
+// Actual: llc error: invalid redefinition of function 'WolfML_Exec'
+
+func main() {
+    $res = WolfML_Exec("test", "data")
+    print($res)
+}

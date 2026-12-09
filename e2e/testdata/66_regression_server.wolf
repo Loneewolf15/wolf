@@ -83,6 +83,18 @@ func handler($req_id: int, $res_id: int) {
         return
     }
 
+    // /bug052: test null connection handling
+    if $path == "/bug052" {
+        $db = db_connect("invalid_host_12345", "u", "p", "test")
+        $qb = $db->builder("users")
+        $qb->where("id", "1", "=")
+        $qb->delete()
+        
+        wolf_http_res_status($res_id, 200)
+        wolf_http_res_write($res_id, "Should not reach here")
+        return
+    }
+
     wolf_http_res_status($res_id, 404)
     wolf_http_res_write($res_id, "{\"error\":\"not found\"}")
 }

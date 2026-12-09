@@ -3,7 +3,22 @@ package compiler
 import (
 	"strings"
 	"testing"
+
+	"wolf/internal/config"
 )
+
+func TestConfigCFlagsSelectCGIRuntime(t *testing.T) {
+	c := New()
+	c.Config = &config.WolfConfig{}
+	c.Config.Target.CGI = true
+	flags := c.configCFlags()
+	for _, flag := range flags {
+		if flag == "-DWOLF_BUILD_TARGET_CGI" {
+			return
+		}
+	}
+	t.Fatalf("CGI builds must select the CGI runtime, got flags: %v", flags)
+}
 
 // compileSource is a test helper that runs the full pipeline and returns generated LLVM IR.
 func compileSource(t *testing.T, wolfSource string) string {

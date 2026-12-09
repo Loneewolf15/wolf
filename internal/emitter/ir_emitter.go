@@ -218,6 +218,8 @@ func (e *IREmitter) emitStmt(stmt parser.Statement) ir.Stmt {
 		return e.emitSpawn(s)
 	case *parser.SuperviseBlockStmt:
 		return e.emitSupervise(s)
+	case *parser.CronBlockStmt:
+		return e.emitCron(s)
 	case *parser.TraceBlockStmt:
 		return e.emitTrace(s)
 	case *parser.DestructureAssign:
@@ -549,6 +551,13 @@ func (e *IREmitter) emitSpawn(s *parser.SpawnStmt) ir.Stmt {
 func (e *IREmitter) emitTrace(s *parser.TraceBlockStmt) ir.Stmt {
 	return &ir.TraceStmt{
 		SpanName: e.emitExpr(s.SpanName),
+		Body:     e.emitStmts(s.Body.Statements),
+	}
+}
+
+func (e *IREmitter) emitCron(s *parser.CronBlockStmt) ir.Stmt {
+	return &ir.CronStmt{
+		Schedule: s.Schedule,
 		Body:     e.emitStmts(s.Body.Statements),
 	}
 }
@@ -898,6 +907,9 @@ func (e *IREmitter) emitExpr(expr parser.Expression) ir.Expr {
 
 	case *parser.Wildcard:
 		return &ir.Ident{Name: "_"}
+
+	case *parser.SafeBlockExpr:
+		return &ir.SafeBlockExpr{Expr: e.emitExpr(ex.Expr)}
 
 	default:
 		return &ir.NilLit{}

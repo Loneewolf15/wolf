@@ -17,6 +17,7 @@
 
 #include "wolf_runtime.h"
 #include "wolf_config_runtime.h"
+#include "wolf_thread_compat.h"
 #include <stdbool.h>
 #include <signal.h>
 #include <stdio.h>
@@ -29,6 +30,23 @@
 #include <math.h>
 #include <sys/stat.h>
 #include <errno.h>
+#ifdef _WIN32
+#include <process.h>
+#include <direct.h>
+#else
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char **environ;
+#endif
+
+#ifndef WOLF_LOG
+#ifdef WOLF_DEBUG
+#define WOLF_LOG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define WOLF_LOG(...) ((void)0)
+#endif
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -59,15 +77,24 @@ static char* wolf_utf16_to_utf8(const WCHAR* utf16) {
 #endif
 
 /* --- Server / OS-dependent headers (stripped on bare-metal targets) --- */
-#ifndef WOLF_FREESTANDING
+#if !defined(WOLF_FREESTANDING) && !defined(WOLF_COMPILER_TOOL)
+#if WOLF_HAS_HTTP_ENGINE
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/resource.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+#endif
+#if !defined(_WIN32)
 #include <unistd.h>
-#include <pthread.h>
+#else
+#include <io.h>
+#define write _write
+#ifndef STDERR_FILENO
+#define STDERR_FILENO 2
+#endif
+#endif
 /* Outbound HTTP client (libcurl) is optional.
  * Compile with -DWOLF_HTTP_CLIENT_ENABLED to include the full libcurl-backed
  * implementation. Without this flag, all wolf_http_request / wolf_http_get /
@@ -78,7 +105,7 @@ static char* wolf_utf16_to_utf8(const WCHAR* utf16) {
 #ifdef WOLF_HTTP_CLIENT_ENABLED
 #include <curl/curl.h>
 #endif /* WOLF_HTTP_CLIENT_ENABLED */
-#endif /* WOLF_FREESTANDING */
+#endif /* server / OS-dependent headers */
 
 
 
@@ -120,6 +147,7 @@ static inline const char* wolf_header_htab_get(const int8_t* htab,
 }
 
 /* ========== Database Configuration & Headers ========== */
+#ifndef WOLF_FREESTANDING
 #if defined(WOLF_DB_POSTGRES)
 #include <libpq-fe.h>
 typedef PGconn  WolfDBConn;
@@ -138,9 +166,11 @@ typedef MYSQL_RES WolfDBRes;
 #define WOLF_DB_PING(conn) mysql_ping(conn)
 #define WOLF_DB_CLOSE(conn) mysql_close(conn)
 #endif
-
+#endif /* WOLF_FREESTANDING */
 #include <time.h>
 #include <math.h>
+
+#ifndef WOLF_FREESTANDING
 #include <sys/stat.h>
 #include <errno.h>
 #include <openssl/evp.h>
@@ -150,7 +180,10 @@ typedef MYSQL_RES WolfDBRes;
 #include <openssl/pem.h>
 #include <openssl/err.h>
 #include <sodium.h>
+#if !defined(WOLF_COMPILER_TOOL)
 #include <regex.h>
+#endif
+#endif /* WOLF_FREESTANDING */
 
 /* ========== Configurable Runtime Limits ========== */
 #ifndef WOLF_MAX_CONCURRENT_REQUESTS
@@ -227,14 +260,36 @@ static void wolf_signal_handler(int sig) {
 /* Forward declarations */
 static __thread int64_t wolf_current_req_id = -1;
 static __thread int64_t wolf_current_res_id = -1;  /* -1 = no active HTTP context → use stdout */
+
+#define WOLF_MAX_TRACKED_QUERIES 32
+typedef struct {
+    char signature[128];
+    int count;
+    int warned;
+} wolf_query_tracker_t;
+
+static __thread wolf_query_tracker_t wolf_query_freq_map[WOLF_MAX_TRACKED_QUERIES];
+static __thread int wolf_query_freq_count = 0;
+static __thread int wolf_query_count_this_request = 0;
+
+extern __thread const char* wolf_qb_last_error;
 void wolf_http_res_write(int64_t res_id, const char* body);
 void wolf_http_res_status(int64_t res_id, int64_t status_code);
-static char* wolf_base64_encode_bin(const char* data, size_t len);
-#ifndef WOLF_FREESTANDING
-const char* wolf_http_req_client_ip(int64_t req_id);
+#if !WOLF_HAS_HTTP_ENGINE
+void wolf_http_res_write(int64_t res_id, const char* body) {
+    (void)res_id;
+    if (body) fputs(body, stdout);
+}
+void wolf_http_res_status(int64_t res_id, int64_t status_code) {
+    (void)res_id;
+    (void)status_code;
+}
 #endif
-
+static char* wolf_base64_encode_bin(const char* data, size_t len);
+#if WOLF_HAS_HTTP_ENGINE
+const char* wolf_http_req_client_ip(int64_t req_id);
 static void free_http_context(int id);
+#endif
 
 #define WOLF_HTTP_MAX_HEADERS 32
 
@@ -249,6 +304,7 @@ typedef struct {
 extern wolf_metric_t wolf_metrics_registry[WOLF_MAX_METRICS];
 
 /* --- HTTP / WebSocket Context Types --- */
+#if WOLF_HAS_HTTP_ENGINE
 #define WOLF_MAX_UPLOADS 8
 /* --- Request Tables (Forward Declarations) --- */
 
@@ -648,9 +704,10 @@ void wolf_worker_pool_destroy(void) {
     }
     fprintf(stderr, "[WOLF-POOL] All worker threads exited.\n");
 }
+#endif /* WOLF_FREESTANDING */
 
 /* --- Multi-platform Poller (epoll / kqueue / poll) --- */
-#ifndef WOLF_FREESTANDING
+#if WOLF_HAS_HTTP_ENGINE
 #if defined(__linux__)
 #include <sys/epoll.h>
 #define WOLF_USE_EPOLL
@@ -934,6 +991,9 @@ void wolf_req_arena_init(void) {
     current_req_arena->count  = 0;
     current_req_arena->active = 1;
     atomic_store_explicit(&current_req_arena->refcount, 1, memory_order_relaxed);
+    
+    /* BUG-052: Clear QB last error on new request */
+    wolf_qb_last_error = NULL;
 }
 
 void wolf_req_arena_ref(void) {
@@ -998,13 +1058,19 @@ static __thread int wolf_req_oom = 0;
 void wolf_req_oom_clear(void) { wolf_req_oom = 0; }
 
 void wolf_panic_oom(void) {
+#if defined(WOLF_MCU_MODE)
+    wolf_mcu_panic("OOM");
+#else
+#if WOLF_HAS_HTTP_ENGINE
     extern __thread void* wolf_active_ctx;
     if (wolf_active_ctx) {
         extern void wolf_engine_longjmp_oom(void);
         wolf_engine_longjmp_oom();
     }
+#endif
     fprintf(stderr, "[WOLF-PANIC] Uncaught Out Of Memory exception.\n");
     abort();
+#endif
 }
 int  wolf_req_oom_check(void) { return wolf_req_oom; }
 
@@ -1013,7 +1079,7 @@ void* wolf_req_alloc(size_t sz) {
     if (!p) {
         /* OOM guard — always log to stderr (safe on all platforms) */
         fprintf(stderr, "[WOLF] OOM in request arena (requested %zu bytes)\n", sz);
-#ifndef WOLF_FREESTANDING
+#if WOLF_HAS_HTTP_ENGINE
         /* Fix #9: set OOM flag instead of pthread_exit.
          * pthread_exit skips arena cleanup and leaks DB pool slots permanently.
          * The worker loop checks wolf_req_oom_check() after dispatch and
@@ -1031,7 +1097,7 @@ char* wolf_req_strdup(const char* s) {
     char* p = strdup(s);
     if (!p) {
         fprintf(stderr, "[WOLF] OOM in wolf_req_strdup\n");
-#ifndef WOLF_FREESTANDING
+#if WOLF_HAS_HTTP_ENGINE
         /* Fix #9: flag instead of pthread_exit */
         wolf_req_oom = 1;
 #endif
@@ -1137,6 +1203,7 @@ void wolf_print_nil(void) {
 void wolf_println(void) {
     if (wolf_current_res_id < 0) {
         printf("\n");
+        fflush(stdout);
     }
 }
 
@@ -1181,9 +1248,11 @@ void wolf_inspect(void* variable) {
 
 /* ========== String Operations ========== */
 
+static const char* wolf_value_unwrap_string(void* val);
+
 const char* wolf_string_concat(const char* a, const char* b) {
-    if (!a) a = "";
-    if (!b) b = "";
+    a = wolf_value_unwrap_string((void*)a);
+    b = wolf_value_unwrap_string((void*)b);
     size_t la = strlen(a);
     size_t lb = strlen(b);
     char* result = (char*)wolf_req_alloc(la + lb + 1);
@@ -1230,6 +1299,7 @@ const char* wolf_string_trim(const char* s) {
 }
 
 /* ========== Math Operations ========== */
+#if !defined(WOLF_MCU_MODE)
 
 double wolf_math_abs(double v)    { return v < 0 ? -v : v; }
 double wolf_math_ceil(double v)   { int64_t i = (int64_t)v; return (v > i) ? (double)(i+1) : (double)i; }
@@ -1261,6 +1331,8 @@ double wolf_math_round(double v, int64_t precision) {
 }
 double wolf_math_fmod(double a, double b)     { return fmod(a, b); }
 double wolf_math_pi(void)                     { return 3.14159265358979323846; }
+
+#endif /* !WOLF_MCU_MODE */
 
 const char* wolf_number_format(double number, int64_t decimals,
                                const char* dec_point, const char* thousands_sep) {
@@ -1462,6 +1534,7 @@ const char* wolf_define_get(const char* key) {
 }
 
 /* ========== Database — Connection Pool ========== */
+#ifndef WOLF_FREESTANDING
 
 typedef struct {
     WolfDBConn *conn;
@@ -1645,6 +1718,8 @@ static void wolf_pool_release(WolfDBConn *conn) {
  * across all HTTP requests for the entire process lifetime.          */
 void* wolf_db_connect(const char* host, const char* user,
                       const char* pass, const char* dbname) {
+    if (host && strcmp(host, "mock") == 0) return (void*)1;
+
     WOLF_POOL_LOCK();
     if (!wolf_pool_host && host && *host) {
         wolf_pool_host   = strdup(host);
@@ -1792,6 +1867,12 @@ void* wolf_db_prepare(void* conn, const char* sql) {
     if (!conn) return NULL;
     WolfDBStmt* stmt = (WolfDBStmt*)wolf_req_alloc(sizeof(WolfDBStmt));
     stmt->conn = (WolfDBConn*)conn;
+    if (conn == (void*)1) {
+        /* Mock mode — store SQL so tracking works, but no real connection */
+        stmt->sql         = wolf_req_strdup(sql ? sql : "");
+        stmt->last_result = NULL;
+        return stmt;
+    }
     /* Use interned template when available — avoids per-request strdup of
      * static SQL strings. wolf_db_bind will make a mutable arena copy. */
     const char* interned = wolf_sql_intern(sql ? sql : "");
@@ -1820,6 +1901,9 @@ void* wolf_db_prepare(void* conn, const char* sql) {
 static char* wolf_db_escape(void* conn, const char* value) {
     if (!value) value = "";
 
+    /* Mock mode: no real escaping or arena needed */
+    if (conn == (void*)1) return (char*)value;
+
     /* Arena active guard — wolf_db_escape allocates into the request
      * arena via wolf_req_alloc. Calling it after arena flush means the
      * returned pointer will immediately be freed on the next request,
@@ -1836,11 +1920,15 @@ static char* wolf_db_escape(void* conn, const char* value) {
         /* BUG-052: Set the thread-local error flag so callers (wolf_qb_where)
          * can detect this and poison the QB. Do NOT silently return empty string
          * — that would allow WHERE id = '' to reach the database undetected. */
+        wolf_qb_last_error = "wolf_qb_error: NULL connection in escape";
         wolf_throw("[WOLF-QB] wolf_db_escape: NULL connection — query aborted to prevent silent SQL corruption");
         fprintf(stderr, "[WOLF-QB] wolf_db_escape called with NULL conn — "
                         "throwing error to abort QB chain\n");
         return wolf_req_strdup("");
     }
+
+    /* (mock check already handled at top) */
+
 
 #if defined(WOLF_DB_POSTGRES)
     int err;
@@ -1882,10 +1970,51 @@ void wolf_db_bind(void* stmt_ptr, const char* param, const char* value) {
     char* new_sql = wolf_internal_str_replace(stmt->sql, param, quoted, 1);
     if (new_sql) stmt->sql = new_sql;
 }
+void wolf_track_query_execution(const char* raw_sql) {
+    if (!raw_sql) return;
+    wolf_query_count_this_request++;
+
+    /* Extract signature (everything before WHERE or LIMIT, truncated) */
+    char sig[128];
+    strncpy(sig, raw_sql, 127);
+    sig[127] = '\0';
+    
+    char* upper_sig = wolf_req_strdup(sig);
+    for (char* p = upper_sig; *p; ++p) *p = toupper(*p);
+
+    char* where_ptr = strstr(upper_sig, " WHERE ");
+    if (where_ptr) sig[where_ptr - upper_sig] = '\0';
+    char* limit_ptr = strstr(upper_sig, " LIMIT ");
+    if (limit_ptr) sig[limit_ptr - upper_sig] = '\0';
+    char* values_ptr = strstr(upper_sig, " VALUES ");
+    if (values_ptr) sig[values_ptr - upper_sig] = '\0';
+    
+    for (int i = 0; i < wolf_query_freq_count; i++) {
+        if (strcmp(wolf_query_freq_map[i].signature, sig) == 0) {
+            wolf_query_freq_map[i].count++;
+            if (wolf_query_freq_map[i].count > 10 && !wolf_query_freq_map[i].warned) {
+                fprintf(stderr, "[WOLF-PERF] N+1 Query Detected: '%s' queried %d times in current request.\n", sig, wolf_query_freq_map[i].count);
+                wolf_query_freq_map[i].warned = 1;
+            }
+            return;
+        }
+    }
+    
+    if (wolf_query_freq_count < WOLF_MAX_TRACKED_QUERIES) {
+        strcpy(wolf_query_freq_map[wolf_query_freq_count].signature, sig);
+        wolf_query_freq_map[wolf_query_freq_count].count = 1;
+        wolf_query_freq_map[wolf_query_freq_count].warned = 0;
+        wolf_query_freq_count++;
+    }
+}
 
 int64_t wolf_db_execute(void* stmt_ptr) {
     if (!stmt_ptr) return 0;
     WolfDBStmt* stmt = (WolfDBStmt*)stmt_ptr;
+    wolf_track_query_execution(stmt->sql);
+
+    /* Mock mode */
+    if (stmt->conn == (void*)1) return 1;
 
 #if defined(WOLF_DB_POSTGRES)
     if (stmt->last_result) { PQclear(stmt->last_result); stmt->last_result = NULL; }
@@ -1919,6 +2048,8 @@ void* wolf_db_fetch_all(void* stmt_ptr) {
     void* arr = wolf_array_create();
     if (!stmt_ptr) return arr;
     WolfDBStmt* stmt = (WolfDBStmt*)stmt_ptr;
+    
+    if (stmt->conn == (void*)1) return arr;
     if (!stmt->last_result) return arr;
 
 #if defined(WOLF_DB_POSTGRES)
@@ -2115,6 +2246,7 @@ void wolf_db_rollback(void* conn_ptr) {
     mysql_query((WolfDBConn*)conn_ptr, "ROLLBACK");
 #endif
 }
+#endif /* WOLF_FREESTANDING */
 
 /* ================================================================ *
  * Redis                                                            *
@@ -2262,28 +2394,25 @@ const char* wolf_strings_trimleft(const char* s, const char* cutset)  { (void)cu
 const char* wolf_strings_trimright(const char* s, const char* cutset) { (void)cutset; return wolf_rtrim(s); }
 const char* wolf_strings_trim(const char* s) { return wolf_rtrim(wolf_ltrim(s)); }
 
-const char* wolf_strings_split(const char* s, const char* sep) { (void)sep; return s; }
+void* wolf_strings_split(const char* s, const char* sep) {
+    return wolf_explode(sep, s);
+}
 
-const char* wolf_strings_join(const char* arr, const char* sep) {
-    if (!arr) return "";
-    size_t len = strlen(arr);
-    char* result = (char*)wolf_req_alloc(len + 1);
-    for (size_t i = 0; i < len; i++) {
-        result[i] = (arr[i] == ',') ? (sep ? sep[0] : '-') : arr[i];
-    }
-    result[len] = '\0';
-    return result;
+const char* wolf_strings_join(void* arr, const char* sep) {
+    return wolf_implode(sep, arr);
 }
 
 /* ========== Data Structures (Arrays & Maps) ========== */
 
 typedef struct {
+	uint64_t magic;
     void**  items;
     int64_t length;
     int64_t capacity;
 } wolf_array_t;
 
 typedef struct {
+	uint64_t magic;
     char**  keys;
     void**  values;
     int32_t* buckets;
@@ -2291,6 +2420,9 @@ typedef struct {
     int64_t size;
     int64_t capacity;
 } wolf_map_t;
+
+#define WOLF_ARRAY_MAGIC UINT64_C(0x574f4c4641525259)
+#define WOLF_MAP_MAGIC   UINT64_C(0x574f4c464d415031)
 
 static const char* wolf_map_get_str(wolf_map_t* m, const char* key);
 
@@ -2357,6 +2489,9 @@ wolf_value_t* wolf_val_float(double f) {
 wolf_value_t* wolf_val_bool(int b) {
     wolf_value_t* v = wolf_val_make(WOLF_TYPE_BOOL);
     v->val.b = b; return v;
+}
+wolf_value_t* wolf_strlen(const char* s) {
+    return wolf_val_int((int64_t)strlen(s ? s : ""));
 }
 wolf_value_t* wolf_val_array(void* arr) {
     wolf_value_t* v = wolf_val_make(WOLF_TYPE_ARRAY);
@@ -2527,6 +2662,7 @@ const char* wolf_json_encode(void* obj) {
 
 void* wolf_array_create(void) {
     wolf_array_t* arr = (wolf_array_t*)wolf_req_alloc(sizeof(wolf_array_t));
+    arr->magic = WOLF_ARRAY_MAGIC;
     arr->capacity = 8;
     arr->length   = 0;
     arr->items    = (void**)wolf_req_alloc(sizeof(void*) * arr->capacity);
@@ -2548,20 +2684,79 @@ void wolf_array_push(void* a, void* item) {
     arr->items[arr->length++] = item;
 }
 
+void wolf_array_set(void* a, int64_t index, void* item) {
+    if (!a || index < 0) return;
+    wolf_array_t* arr = (wolf_array_t*)a;
+    if (arr->magic != WOLF_ARRAY_MAGIC) return;
+    if (index >= arr->capacity) {
+        int64_t old_cap = arr->capacity;
+        int64_t new_cap = old_cap ? old_cap : 8;
+        while (new_cap <= index) new_cap *= 2;
+        void** new_items = (void**)wolf_req_alloc(sizeof(void*) * new_cap);
+        if (arr->items && old_cap > 0) memcpy(new_items, arr->items, sizeof(void*) * old_cap);
+        arr->items = new_items;
+        arr->capacity = new_cap;
+    }
+    while (arr->length <= index) arr->items[arr->length++] = NULL;
+    arr->items[index] = item;
+}
+
 void* wolf_array_get(void* a, int64_t index) {
     if (!a) return NULL;
+    if (wolf_is_tagged_value(a) && ((wolf_value_t*)a)->type == WOLF_TYPE_ARRAY) {
+        a = ((wolf_value_t*)a)->val.ptr;
+    }
     wolf_array_t* arr = (wolf_array_t*)a;
+    if (arr->magic != WOLF_ARRAY_MAGIC) return NULL;
     if (index < 0 || index >= arr->length) return NULL;
     void* val = arr->items[index];
     if (!val) return NULL;
-    wolf_value_t* tagged = (wolf_value_t*)val;
-    if (tagged->type < WOLF_TYPE_STRING || tagged->type > WOLF_TYPE_ARRAY) return val;
+    if (!wolf_is_tagged_value(val)) return val;
     return (void*)wolf_value_unwrap_string(val);
 }
 
 int64_t wolf_array_length(void* a) {
     if (!a) return 0;
+    if (wolf_is_tagged_value(a) && ((wolf_value_t*)a)->type == WOLF_TYPE_ARRAY) {
+        a = ((wolf_value_t*)a)->val.ptr;
+    }
     return ((wolf_array_t*)a)->length;
+}
+
+/* Run a program with a structured argv vector. No shell parsing is involved. */
+void* wolf_process_run(const char* program, void* args_ptr) {
+    program = wolf_value_unwrap_string((void*)program);
+    if (!program || !*program) return wolf_val_int(-1);
+    if (wolf_is_tagged_value(args_ptr) && ((wolf_value_t*)args_ptr)->type == WOLF_TYPE_ARRAY) {
+        args_ptr = ((wolf_value_t*)args_ptr)->val.ptr;
+    }
+    int64_t count = wolf_array_length(args_ptr);
+    if (count < 0 || count > 65535) return wolf_val_int(-1);
+    char** argv = (char**)calloc((size_t)count + 2, sizeof(char*));
+    if (!argv) return wolf_val_int(-1);
+    argv[0] = (char*)program;
+    for (int64_t i = 0; i < count; ++i) {
+        void* value = wolf_array_get(args_ptr, i);
+        if (!value) { free(argv); return wolf_val_int(-1); }
+        argv[i + 1] = (char*)wolf_value_unwrap_string(value);
+    }
+#ifdef _WIN32
+    intptr_t result = _spawnvp(_P_WAIT, program, (const char* const*)argv);
+    free(argv);
+    return wolf_val_int(result < 0 ? -1 : (int64_t)result);
+#else
+    pid_t pid;
+    int rc = posix_spawnp(&pid, program, NULL, NULL, argv, environ);
+    free(argv);
+    if (rc != 0) return wolf_val_int(-1);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return wolf_val_int(-1);
+    }
+    if (WIFEXITED(status)) return wolf_val_int((int64_t)WEXITSTATUS(status));
+    if (WIFSIGNALED(status)) return wolf_val_int((int64_t)(128 + WTERMSIG(status)));
+    return wolf_val_int(-1);
+#endif
 }
 
 /* ========== Phase 2 Stdlib — Array Functions ========== */
@@ -2912,6 +3107,7 @@ void* wolf_array_count_values(void* a) {
  * as a demonstration; full usort lands with closure support. */
  
 /* array_rand — return one or more random keys from array */
+#ifndef WOLF_FREESTANDING
 int64_t wolf_array_rand_one(void* a) {
     if (!a) return 0;
     wolf_array_t* arr = (wolf_array_t*)a;
@@ -2921,6 +3117,7 @@ int64_t wolf_array_rand_one(void* a) {
     randombytes_buf(&rnd, sizeof(rnd));
     return (int64_t)(rnd % (uint32_t)arr->length);
 }
+#endif /* WOLF_FREESTANDING */
  
 /* array_sum already exists — add array_mean, array_median, array_mode
  * here since they logically belong with array operations */
@@ -2981,9 +3178,11 @@ double wolf_array_variance(void* a) {
     return sum / (double)arr->length;
 }
  
+#if !defined(WOLF_MCU_MODE)
 double wolf_array_std_dev(void* a) {
     return sqrt(wolf_array_variance(a));
 }
+#endif
  
 double wolf_array_percentile(void* a, double p) {
     if (!a) return 0.0;
@@ -3010,6 +3209,7 @@ double wolf_array_percentile(void* a, double p) {
 
 void* wolf_map_create(void) {
     wolf_map_t* m = (wolf_map_t*)wolf_req_alloc(sizeof(wolf_map_t));
+    m->magic = WOLF_MAP_MAGIC;
     m->capacity = 8;
     m->size     = 0;
     m->keys     = (char**)wolf_req_alloc(sizeof(char*) * m->capacity);
@@ -3099,6 +3299,31 @@ void* wolf_map_get(void* map_ptr, const char* key) {
     return NULL;
 }
 
+void* wolf_index_get(void* container, void* index) {
+    if (!container) return NULL;
+    uint64_t kind = *(const uint64_t*)container;
+    if (kind == WOLF_ARRAY_MAGIC) {
+        return wolf_array_get(container, wolf_intval(index));
+    }
+    if (kind == WOLF_MAP_MAGIC) {
+        return wolf_map_get(container, wolf_value_unwrap_string(index));
+    }
+    return NULL;
+}
+
+void wolf_index_set(void* container, void* index, void* value) {
+    if (!container) return;
+    uint64_t kind = *(const uint64_t*)container;
+    if (kind == WOLF_MAP_MAGIC) {
+        wolf_map_set(container, wolf_value_unwrap_string(index), value);
+        return;
+    }
+    if (kind == WOLF_ARRAY_MAGIC) {
+        wolf_array_set(container, wolf_intval(index), value);
+    }
+}
+
+#ifndef WOLF_FREESTANDING
 int64_t wolf_math_randomint(int64_t max) {
     if (max <= 0) return 0;
     /* Fix #10: use libsodium CSPRNG — rand() is predictable when seeded with time(NULL) */
@@ -3106,6 +3331,7 @@ int64_t wolf_math_randomint(int64_t max) {
     randombytes_buf(&rnd, sizeof(rnd));
     return (int64_t)(rnd % (uint64_t)max);
 }
+#endif /* WOLF_FREESTANDING */
 
 bool wolf_strings_isempty(const char* s) {
     return (!s || s[0] == '\0');
@@ -3166,8 +3392,13 @@ const char* wolf_strings_truncate(const char* s, int64_t length, const char* app
 }
 
 const char* wolf_http_query(const char* key) {
+#if WOLF_HAS_HTTP_ENGINE
     if (wolf_current_req_id < 0) return "";
     return wolf_http_req_query(wolf_current_req_id, key);
+#else
+    (void)key;
+    return "";
+#endif
 }
 
 void* wolf_class_create(const char* name) { 
@@ -3197,8 +3428,8 @@ const char* wolf_bool_to_string(int b) { return b ? "true" : "false"; }
 void* wolf_alloc(int64_t size) { return wolf_req_alloc((size_t)size); }
 void  wolf_free(void* ptr)     { free(ptr); }
 
-/* ========== HTTP Server (requires OS networking — disabled on bare-metal) ========== */
-#ifndef WOLF_FREESTANDING
+/* ========== HTTP Server (API target only) ========== */
+#if WOLF_HAS_HTTP_ENGINE
 
 /* wolf_current_req_id and wolf_current_res_id are declared at the top of this file (line ~148) */
 
@@ -3206,6 +3437,8 @@ void  wolf_free(void* ptr)     { free(ptr); }
 void wolf_set_current_context(void* req_id, void* res_id) {
     wolf_current_req_id = (intptr_t)req_id;
     wolf_current_res_id = (intptr_t)res_id;
+    wolf_query_freq_count = 0;
+    wolf_query_count_this_request = 0;
 }
 
 const char* wolf_get_request_body(void) {
@@ -3557,6 +3790,7 @@ static void parse_http_request(int id, char* raw_req, size_t len) {
         char* q = strchr(full_path, '?');
         if (q) { *q = '\0'; ctx->path = wolf_req_strdup(full_path); ctx->query = wolf_req_strdup(q+1); }
         else   { ctx->path = wolf_req_strdup(full_path); ctx->query = wolf_req_strdup(""); }
+        fprintf(stderr, "[DEBUG] ctx->path = '%s'\n", ctx->path);
     }
     const char* content_type_val = NULL;
     const char* upgrade_val = NULL;
@@ -3997,6 +4231,12 @@ static void* http_worker(void* arg) {
         /* --- Invoke the Wolf user handler --- */
         else if (global_wolf_handler) {
             global_wolf_handler((int64_t)id, (int64_t)id);
+            /* BUG-052: check thread-local error after handler */
+            if (wolf_has_error()) {
+                ctx->status_code = 500;
+                ctx->res_body = "500 Internal Server Error (DB pool exhausted / query corrupted)";
+                fprintf(stderr, "[WOLF-HTTP] 500 Internal Server Error: %s\n", wolf_get_error());
+            }
         }
 
         /* --- Build and send response (single writev syscall) --- */
@@ -4070,10 +4310,10 @@ static void* http_worker(void* arg) {
 #include "wolf_scheduler.c"
 #include "wolf_mailer.c"
 
-#endif /* WOLF_FREESTANDING — end of HTTP server block */
+#endif /* WOLF_HAS_HTTP_ENGINE — end of HTTP server block */
 
 /* --- Request API (requires HTTP server context) --- */
-#ifndef WOLF_FREESTANDING
+#if WOLF_HAS_HTTP_ENGINE
 
 const char* wolf_http_req_method(int64_t req_id) {
     if (req_id & WOLF_ID_TAG_WS) {
@@ -4254,8 +4494,20 @@ void wolf_http_res_header(int64_t res_id, const char* key, const char* value) {
     if (wolf_active_ctx) {
         WolfConnCtx* ctx = (WolfConnCtx*)wolf_active_ctx;
         if (ctx->res_header_count < 32) {
-            ctx->res_header_keys[ctx->res_header_count] = wolf_arena_strdup(ctx->arena, key);
-            ctx->res_header_vals[ctx->res_header_count] = wolf_arena_strdup(ctx->arena, value);
+            char* header_key = ctx->arena
+                ? wolf_arena_strdup(ctx->arena, key)
+                : wolf_req_strdup(key);
+            char* header_value = ctx->arena
+                ? wolf_arena_strdup(ctx->arena, value)
+                : wolf_req_strdup(value);
+            if (!header_key || !header_value) {
+                /* Never publish an incomplete header pair. CGI uses the
+                 * request allocator when it has no HTTP-engine arena. */
+                ctx->status_code = 500;
+                return;
+            }
+            ctx->res_header_keys[ctx->res_header_count] = header_key;
+            ctx->res_header_vals[ctx->res_header_count] = header_value;
             ctx->res_header_count++;
         }
     }
@@ -4759,7 +5011,7 @@ const char* wolf_build_query(void* map_ptr) {
     return wolf_strbuf_take(buf);
 }
 
-#endif /* WOLF_FREESTANDING — end of HTTP request/response API */
+#endif /* WOLF_HAS_HTTP_ENGINE — end of HTTP request/response API */
 
 /* ========== Phase 1 Stdlib — Strings ========== */
 
@@ -4878,9 +5130,15 @@ void* wolf_explode(const char* sep, const char* s) {
             memcpy(chunk,p,chunk_len); chunk[chunk_len]='\0';
             wolf_array_push(result,chunk);
         }
-        p=found+sep_len;
+        /* Advance beyond the delimiter; without this the same match repeats
+         * forever and callers that split any matching string exhaust memory. */
+        p = found + sep_len;
     }
     return result;
+}
+
+void* wolf_str_split(const char* s, const char* sep) {
+    return wolf_explode(sep, s);
 }
 
 const char* wolf_implode(const char* sep, void* arr) {
@@ -5244,15 +5502,9 @@ const char* wolf_quoted_printable_encode(const char* s) {
 
 /* ------------------------------------------------------------------ *
  * Regex — POSIX ERE via regex.h                                      *
- *                                                                     *
- * wolf_preg_match  — returns 1 if pattern matches, 0 if not          *
- * wolf_preg_match_all — returns count of all matches as JSON array   *
- * wolf_preg_replace — replace first match with replacement string    *
- * wolf_preg_split  — split string by pattern, returns wolf array     *
- *                                                                     *
- * Pattern format: the Wolf source passes "/pattern/flags" like PHP.  *
- * We strip the delimiters and parse flags (i = REG_ICASE).           *
  * ------------------------------------------------------------------ */
+
+#if !defined(WOLF_FREESTANDING) && !defined(WOLF_COMPILER_TOOL)
 
 /* Strip /pattern/flags delimiters, return flags via out_flags */
 static char* wolf_regex_parse_pattern(const char* pat, int* out_flags) {
@@ -5439,6 +5691,28 @@ void* wolf_preg_split(const char* pattern, const char* s) {
 }
 
 
+#elif defined(WOLF_COMPILER_TOOL)
+/* The compiler CLI does not use regex builtins, so avoid imposing POSIX regex
+ * on Windows. These stubs satisfy the shared runtime emitter surface. */
+int wolf_preg_match(const char* pattern, const char* s) {
+    (void)pattern; (void)s; return 0;
+}
+const char* wolf_preg_match_captures(const char* pattern, const char* s) {
+    (void)pattern; (void)s; return wolf_req_strdup("[]");
+}
+int64_t wolf_preg_match_all(const char* pattern, const char* s) {
+    (void)pattern; (void)s; return 0;
+}
+const char* wolf_preg_replace(const char* pattern, const char* rep, const char* s) {
+    (void)pattern; (void)rep; return wolf_req_strdup(s ? s : "");
+}
+void* wolf_preg_split(const char* pattern, const char* s) {
+    (void)pattern;
+    void* result = wolf_array_create();
+    wolf_array_push(result, wolf_req_strdup(s ? s : ""));
+    return result;
+}
+#endif /* regex support / compiler tool fallback */
 /* ========== Math Extras ========== */
 
 double wolf_deg2rad(double deg) { return deg * 3.14159265358979323846 / 180.0; }
@@ -5448,6 +5722,7 @@ double wolf_clamp(double n, double mn, double mx) { return n<mn?mn:(n>mx?mx:n); 
 /* ========== Phase 3 Stdlib — Math Additions ========== */
  
 /* rand_float — cryptographically secure random float 0.0–1.0 */
+#ifndef WOLF_FREESTANDING
 double wolf_rand_float(void) {
     wolf_crypto_init();
     uint32_t rnd;
@@ -5464,6 +5739,7 @@ int64_t wolf_rand_secure(int64_t min, int64_t max) {
     randombytes_buf(&rnd, sizeof(rnd));
     return min + (int64_t)(rnd % range);
 }
+#endif /* WOLF_FREESTANDING */
  
 /* wolf_math_pi already exists — add INF and NAN as functions
  * since Wolf doesn't have preprocessor constants yet */
@@ -5473,6 +5749,7 @@ int    wolf_is_nan(double v) { return v != v ? 1 : 0; }
 int    wolf_is_inf(double v) { return (v == 1.0/0.0 || v == -1.0/0.0) ? 1 : 0; }
 int    wolf_is_finite(double v) { return (!wolf_is_nan(v) && !wolf_is_inf(v)) ? 1 : 0; }
  
+#if !defined(WOLF_MCU_MODE)
 /* intdiv already exists — add log with base */
 double wolf_math_log_base(double n, double base) {
     if (base <= 0.0 || base == 1.0) return 0.0;
@@ -5481,24 +5758,128 @@ double wolf_math_log_base(double n, double base) {
  
 /* hypot — hypotenuse */
 double wolf_math_hypot(double a, double b) { return sqrt(a*a + b*b); }
+#endif
  
 /* ========== Type Casting ========== */
 
-int64_t     wolf_intval(const char* s)  { return s ? (int64_t)atoll(s) : 0; }
-double      wolf_floatval(const char* s){ return s ? atof(s) : 0.0; }
-const char* wolf_strval(int64_t n)      { return wolf_int_to_string(n); }
-int         wolf_boolval(const char* s) {
-    if (!s||!*s||strcmp(s,"0")==0||strcmp(s,"false")==0) return 0;
+/* ========== Type Casting ========== */
+
+int64_t wolf_intval(const char* s) {
+    if (!s) return 0;
+    if ((uintptr_t)s <= 4096) return (int64_t)(uintptr_t)s;
+    if (wolf_is_tagged_value(s)) {
+        wolf_value_t* v = (wolf_value_t*)s;
+        if (v->type == WOLF_TYPE_INT) return v->val.i;
+        if (v->type == WOLF_TYPE_FLOAT) return (int64_t)v->val.f;
+        if (v->type == WOLF_TYPE_BOOL) return v->val.b ? 1 : 0;
+        if (v->type == WOLF_TYPE_STRING) s = v->val.s;
+        else return 0;
+    }
+    return s ? (int64_t)atoll(s) : 0;
+}
+
+int64_t wolf_equals(const char* left, const char* right) {
+    if (left == right) return 1;
+    if (!left || !right) return 0;
+
+    wolf_value_t* leftValue = wolf_is_tagged_value((void*)left) ? (wolf_value_t*)left : NULL;
+    wolf_value_t* rightValue = wolf_is_tagged_value((void*)right) ? (wolf_value_t*)right : NULL;
+    if (leftValue && rightValue) {
+        int leftNumeric = leftValue->type == WOLF_TYPE_INT || leftValue->type == WOLF_TYPE_FLOAT || leftValue->type == WOLF_TYPE_BOOL;
+        int rightNumeric = rightValue->type == WOLF_TYPE_INT || rightValue->type == WOLF_TYPE_FLOAT || rightValue->type == WOLF_TYPE_BOOL;
+        if (leftNumeric && rightNumeric) return wolf_floatval(left) == wolf_floatval(right);
+        if (leftValue->type != rightValue->type) return 0;
+        if (leftValue->type == WOLF_TYPE_STRING) {
+            const char* a = leftValue->val.s ? leftValue->val.s : "";
+            const char* b = rightValue->val.s ? rightValue->val.s : "";
+            return strcmp(a, b) == 0;
+        }
+        return leftValue->val.ptr == rightValue->val.ptr;
+    }
+    if (leftValue) {
+        if (leftValue->type == WOLF_TYPE_STRING) {
+            const char* a = leftValue->val.s ? leftValue->val.s : "";
+            return strcmp(a, right) == 0;
+        }
+        return 0;
+    }
+    if (rightValue) {
+        if (rightValue->type == WOLF_TYPE_STRING) {
+            const char* b = rightValue->val.s ? rightValue->val.s : "";
+            return strcmp(left, b) == 0;
+        }
+        return 0;
+    }
+    return strcmp(left, right) == 0;
+}
+
+/* Compare dynamically boxed integer values without relying on a caller's
+ * inferred LLVM operand type. Used by the self-hosted lexer EOF predicate. */
+const char* wolf_int_gte(const char* left, const char* right) {
+    return wolf_bool_to_string(wolf_intval(left) >= wolf_intval(right));
+}
+
+const char* wolf_is_ascii_digit(const char* codepoint) {
+    int64_t c = wolf_intval(codepoint);
+    return wolf_bool_to_string(c >= '0' && c <= '9');
+}
+
+const char* wolf_is_ascii_alpha(const char* codepoint) {
+    int64_t c = wolf_intval(codepoint);
+    return wolf_bool_to_string((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_');
+}
+
+const char* wolf_token_type_eq(const char* left, const char* right) {
+    return wolf_bool_to_string(left && right && strcmp(left, right) == 0);
+}
+
+double wolf_floatval(const char* s) {
+    if (!s) return 0.0;
+    if ((uintptr_t)s <= 4096) return (double)(uintptr_t)s;
+    if (wolf_is_tagged_value(s)) {
+        wolf_value_t* v = (wolf_value_t*)s;
+        if (v->type == WOLF_TYPE_FLOAT) return v->val.f;
+        if (v->type == WOLF_TYPE_INT) return (double)v->val.i;
+        if (v->type == WOLF_TYPE_BOOL) return v->val.b ? 1.0 : 0.0;
+        if (v->type == WOLF_TYPE_STRING) s = v->val.s;
+        else return 0.0;
+    }
+    return s ? atof(s) : 0.0;
+}
+
+const char* wolf_strval(int64_t n) { return wolf_int_to_string(n); }
+
+int wolf_boolval(const char* s) {
+    if (!s) return 0;
+    if ((uintptr_t)s <= 4096) return (uintptr_t)s != 0;
+    if (wolf_is_tagged_value(s)) {
+        wolf_value_t* v = (wolf_value_t*)s;
+        if (v->type == WOLF_TYPE_BOOL) return v->val.b ? 1 : 0;
+        if (v->type == WOLF_TYPE_INT) return v->val.i != 0;
+        if (v->type == WOLF_TYPE_FLOAT) return v->val.f != 0.0;
+        if (v->type == WOLF_TYPE_STRING) s = v->val.s;
+        else return 1;
+    }
+    if (!s || !*s || strcmp(s, "0") == 0 || strcmp(s, "false") == 0 || strcmp(s, "FALSE") == 0) return 0;
     return 1;
 }
-int64_t wolf_intdiv(int64_t a, int64_t b) { return b==0?0:a/b; }
+
+int64_t wolf_intdiv(int64_t a, int64_t b) { return b == 0 ? 0 : a / b; }
 const char* wolf_gettype(const char* val) { return val ? "string" : "null"; }
+
 int wolf_is_numeric(const char* s) {
-    if (!s||!*s) return 0;
-    if (*s=='-'||*s=='+') s++;
-    int has_dot=0;
+    if (!s || (uintptr_t)s <= 4096) return 0;
+    if (wolf_is_tagged_value(s)) {
+        wolf_value_t* v = (wolf_value_t*)s;
+        if (v->type == WOLF_TYPE_INT || v->type == WOLF_TYPE_FLOAT) return 1;
+        if (v->type == WOLF_TYPE_STRING) s = v->val.s;
+        else return 0;
+    }
+    if (!s || !*s) return 0;
+    if (*s == '-' || *s == '+') s++;
+    int has_dot = 0;
     while (*s) {
-        if (*s=='.') { if (has_dot) return 0; has_dot=1; }
+        if (*s == '.') { if (has_dot) return 0; has_dot = 1; }
         else if (!isdigit((unsigned char)*s)) return 0;
         s++;
     }
@@ -5653,6 +6034,7 @@ const char* wolf_url_decode(const char* s) {
  * Linker flags: -lsodium -lssl -lcrypto                            *
  * ================================================================ */
  
+#ifndef WOLF_FREESTANDING
 void wolf_crypto_init(void) {
     if (sodium_init() < 0) {
         fprintf(stderr, "[WOLF-CRYPTO] libsodium init failed\n");
@@ -5683,6 +6065,38 @@ static const char* wolf_evp_hash(const EVP_MD* md, const char* s) {
 const char* wolf_md5(const char* s)    { return wolf_evp_hash(EVP_md5(),    s); }
 const char* wolf_sha256(const char* s) { return wolf_evp_hash(EVP_sha256(), s); }
 const char* wolf_sha512(const char* s) { return wolf_evp_hash(EVP_sha512(), s); }
+
+/* Hash a complete file, including binary data. wolf_sha256() hashes a C
+ * string and therefore stops at its first NUL; compiler executables need a
+ * streaming file hash so cache keys change when any byte of the compiler does. */
+const char* wolf_file_sha256(const char* path) {
+    if (!path || !*path) return wolf_req_strdup("");
+    FILE* file = fopen(path, "rb");
+    if (!file) return wolf_req_strdup("");
+    EVP_MD_CTX* ctx = EVP_MD_CTX_new();
+    if (!ctx) { fclose(file); return wolf_req_strdup(""); }
+    int ok = EVP_DigestInit_ex(ctx, EVP_sha256(), NULL) == 1;
+    unsigned char buffer[16384];
+    size_t read_count = 0;
+    while (ok && (read_count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        ok = EVP_DigestUpdate(ctx, buffer, read_count) == 1;
+    }
+    if (ferror(file)) ok = 0;
+    fclose(file);
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_len = 0;
+    if (ok) ok = EVP_DigestFinal_ex(ctx, digest, &digest_len) == 1;
+    EVP_MD_CTX_free(ctx);
+    if (!ok) return wolf_req_strdup("");
+    char* hex = (char*)wolf_req_alloc(digest_len * 2 + 1);
+    if (!hex) return wolf_req_strdup("");
+    for (unsigned int i = 0; i < digest_len; i++) {
+        hex[i * 2] = wolf_hex_lower[digest[i] >> 4];
+        hex[i * 2 + 1] = wolf_hex_lower[digest[i] & 0xf];
+    }
+    hex[digest_len * 2] = '\0';
+    return hex;
+}
  
 const char* wolf_hash(const char* algo, const char* s) {
     if (!algo) return wolf_req_strdup("");
@@ -6214,6 +6628,7 @@ int wolf_verify(const char* data, const char* signature_b64, const char* pubkey_
     EVP_PKEY_free(pkey);
     return result;
 }
+#endif /* WOLF_FREESTANDING */
  
 /* ========== Output & Debugging ========== */
 
@@ -6228,6 +6643,7 @@ void wolf_log_warning(const char* msg) { if (msg) fprintf(stderr,"[WARN] %s\n",m
  * Error Handling (Phase 4)
  * ================================================================ */
 __thread const char* wolf_tl_error = NULL;
+__thread const char* wolf_qb_last_error = NULL;
 
 void wolf_throw(const char* msg) {
     wolf_tl_error = msg;
@@ -6681,8 +7097,16 @@ int wolf_is_alpha_num(const char* s) {
 /* ========== Phase 3 Stdlib — File System ========== */
 
 int wolf_file_exists(const char* path) {
+    path = wolf_value_unwrap_string((void*)path);
     if (!path) return 0;
-    FILE* f=fopen(path,"r"); if(f){fclose(f);return 1;} return 0;
+#ifdef _WIN32
+    WCHAR* wide = wolf_utf8_to_utf16(path);
+    struct _stat64 info;
+    return wide && _wstat64(wide, &info) == 0 && (info.st_mode & _S_IFREG) != 0;
+#else
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode);
+#endif
 }
 const char* wolf_file_read(const char* path) {
     if (!path) return wolf_req_strdup("");
@@ -6696,6 +7120,54 @@ int wolf_file_write(const char* path, const char* data) {
     if (!path||!data) return 0;
     FILE* f=fopen(path,"wb"); if(!f) return 0;
     fwrite(data,1,strlen(data),f); fclose(f); return 1;
+}
+/* Write a validated, even-length hexadecimal byte string as a binary file.
+ * Used by Wolf's direct machine-code emitter; decoding/output is runtime I/O,
+ * while instruction selection and ELF layout remain implemented in Wolf. */
+int wolf_file_write_hex(const char* path, const char* hex_data) {
+    if (!path || !hex_data) return 0;
+    size_t n = strlen(hex_data);
+    if ((n & 1u) != 0) return 0;
+    size_t temp_capacity = strlen(path) + 64;
+    char* temp_path = (char*)malloc(temp_capacity);
+    if (!temp_path) return 0;
+#ifdef _WIN32
+    unsigned long process_id = (unsigned long)_getpid();
+#else
+    unsigned long process_id = (unsigned long)getpid();
+#endif
+    FILE* f = NULL;
+    for (unsigned long attempt = 0; attempt < 100 && !f; ++attempt) {
+        snprintf(temp_path, temp_capacity, "%s.tmp.%lu.%lu", path, process_id,
+                 (unsigned long)time(NULL) + attempt);
+        f = fopen(temp_path, "wbx");
+        if (!f && errno != EEXIST) { free(temp_path); return 0; }
+    }
+    if (!f) { free(temp_path); return 0; }
+    for (size_t i = 0; i < n; i += 2) {
+        unsigned char byte = 0;
+        for (size_t j = 0; j < 2; ++j) {
+            unsigned char c = (unsigned char)hex_data[i + j];
+            unsigned char v;
+            if (c >= '0' && c <= '9') v = (unsigned char)(c - '0');
+            else if (c >= 'a' && c <= 'f') v = (unsigned char)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v = (unsigned char)(c - 'A' + 10);
+            else { fclose(f); remove(temp_path); free(temp_path); return 0; }
+            byte = (unsigned char)((byte << 4) | v);
+        }
+        if (fputc(byte, f) == EOF) { fclose(f); remove(temp_path); free(temp_path); return 0; }
+    }
+    if (fclose(f) != 0) { remove(temp_path); free(temp_path); return 0; }
+#if !defined(_WIN32)
+    if (chmod(temp_path, 0755) != 0) { remove(temp_path); free(temp_path); return 0; }
+    int publish_ok = rename(temp_path, path) == 0;
+#else
+    int publish_ok = MoveFileExA(temp_path, path,
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#endif
+    if (!publish_ok) remove(temp_path);
+    free(temp_path);
+    return publish_ok;
 }
 
 /* wolf_file_save — decodes a base64 data blob and writes raw binary to path.
@@ -6745,6 +7217,48 @@ int wolf_file_append(const char* path, const char* data) {
     fwrite(data,1,strlen(data),f); fclose(f); return 1;
 }
 int wolf_file_delete(const char* path) { return path&&remove(path)==0; }
+void* wolf_file_replace(const char* source, const char* destination) {
+    if (!source || !destination) return wolf_val_int(0);
+#ifdef _WIN32
+    WCHAR* wSource = wolf_utf8_to_utf16(source);
+    WCHAR* wDestination = wolf_utf8_to_utf16(destination);
+    return wolf_val_int((wSource && wDestination && MoveFileExW(wSource, wDestination,
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ? 1 : 0);
+#else
+    return wolf_val_int(rename(source, destination) == 0);
+#endif
+}
+void* wolf_dir_remove_empty(const char* path) {
+    if (!path) return wolf_val_int(0);
+#ifdef _WIN32
+    WCHAR* wide = wolf_utf8_to_utf16(path);
+    return wolf_val_int(wide && _wrmdir(wide) == 0);
+#else
+    return wolf_val_int(rmdir(path) == 0);
+#endif
+}
+const char* wolf_build_temp_dir(const char* parent) {
+    if (!parent || !*parent) parent = ".";
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const char* id = wolf_uuid_v4();
+        char short_id[9];
+        memcpy(short_id, id, 8);
+        short_id[8] = '\0';
+        size_t need = strlen(parent) + sizeof(short_id) + 8;
+        char* candidate = (char*)wolf_req_alloc(need);
+        snprintf(candidate, need, "%s%s.w%s", parent,
+                 (parent[strlen(parent)-1] == '/' || parent[strlen(parent)-1] == '\\') ? "" : "/", short_id);
+#ifdef _WIN32
+        WCHAR* wide = wolf_utf8_to_utf16(candidate);
+        if (wide && CreateDirectoryW(wide, NULL)) return candidate;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return NULL;
+#else
+        if (mkdir(candidate, 0700) == 0) return candidate;
+        if (errno != EEXIST) return NULL;
+#endif
+    }
+    return NULL;
+}
 int64_t wolf_file_size(const char* path) {
     if (!path) return -1;
     FILE* f=fopen(path,"rb"); if(!f) return -1;
@@ -6756,6 +7270,7 @@ const char* wolf_file_extension(const char* path) {
     return wolf_req_strdup(dot+1);
 }
 const char* wolf_file_basename(const char* path) {
+    path = wolf_value_unwrap_string((void*)path);
     if (!path) return wolf_req_strdup("");
     const char* slash = strrchr(path, '/');
     const char* bslash = strrchr(path, '\\');
@@ -6778,6 +7293,48 @@ int wolf_dir_exists(const char* path) {
 #endif
 }
 
+/* Return whether a path is rooted on the current host. This validates path
+ * syntax only; it does not require the destination to exist. */
+int wolf_path_is_absolute(const char* path) {
+    if (!path || !*path) return 0;
+#ifdef _WIN32
+    if (isalpha((unsigned char)path[0]) && path[1] == ':' &&
+        (path[2] == '\\' || path[2] == '/')) return 1;
+    return (path[0] == '\\' || path[0] == '/') &&
+           (path[1] == '\\' || path[1] == '/');
+#else
+    return path[0] == '/';
+#endif
+}
+
+const char* wolf_host_target(void) {
+#ifdef _WIN32
+    const char* os = "windows";
+#elif defined(__APPLE__)
+    const char* os = "darwin";
+#elif defined(__linux__)
+    const char* os = "linux";
+#else
+    const char* os = "unknown";
+#endif
+#if defined(_M_X64) || defined(__x86_64__)
+    const char* arch = "amd64";
+#elif defined(_M_ARM64) || defined(__aarch64__)
+    const char* arch = "arm64";
+#elif defined(_M_IX86) || defined(__i386__)
+    const char* arch = "386";
+#elif defined(__arm__) || defined(_M_ARM)
+    const char* arch = "arm";
+#else
+    const char* arch = "unknown";
+#endif
+    size_t need = strlen(os) + strlen(arch) + 2;
+    char* target = (char*)wolf_req_alloc(need);
+    if (!target) return "unknown/unknown";
+    snprintf(target, need, "%s/%s", os, arch);
+    return target;
+}
+
 /* ========== STDLIB-07 — File System Extensions ========== */
 
 /* wolf_file_copy(src, dst) → 1 on success, 0 on failure.
@@ -6791,12 +7348,22 @@ int wolf_file_copy(const char* src, const char* dst) {
     if (!out) { fclose(in); return 0; }
     char buf[65536];
     size_t n;
+    int ok = 1;
     while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
-        if (fwrite(buf, 1, n, out) != n) { fclose(in); fclose(out); return 0; }
+        if (fwrite(buf, 1, n, out) != n) { ok = 0; break; }
     }
-    fclose(in);
-    fclose(out);
-    return 1;
+    if (ferror(in) || fflush(out) != 0) ok = 0;
+    if (fclose(in) != 0) ok = 0;
+    if (fclose(out) != 0) ok = 0;
+#ifndef _WIN32
+    /* Installing a compiler must preserve its execute bits on Unix. */
+    if (ok) {
+        struct stat info;
+        if (stat(src, &info) != 0 || chmod(dst, info.st_mode & 0777) != 0) ok = 0;
+    }
+#endif
+    if (!ok) remove(dst);
+    return ok;
 }
 
 /* wolf_file_move(src, dst) → 1 on success, 0 on failure.
@@ -6823,7 +7390,14 @@ int wolf_dir_create(const char* path) {
     snprintf(tmp, sizeof(tmp), "%s", path);
     size_t len = strlen(tmp);
     if (tmp[len - 1] == '/' || tmp[len - 1] == '\\') tmp[len - 1] = '\0';
+#ifdef _WIN32
+    char* first_component = tmp + 1;
+    if (isalpha((unsigned char)tmp[0]) && tmp[1] == ':' &&
+        (tmp[2] == '/' || tmp[2] == '\\')) first_component = tmp + 3;
+    for (char* p = first_component; *p; p++) {
+#else
     for (char* p = tmp + 1; *p; p++) {
+#endif
         if (*p == '/' || *p == '\\') {
             char sep = *p;
             *p = '\0';
@@ -6975,7 +7549,7 @@ void* wolf_file_list_dir(const char* path) {
             if (strcmp(findFileData.cFileName, ".") == 0 || strcmp(findFileData.cFileName, "..") == 0)
                 continue;
             wolf_array_push(arr, wolf_req_strdup(findFileData.cFileName));
-        } while (FindNextFileW(hFind, &findFileData) != 0);
+        } while (FindNextFileA(hFind, &findFileData) != 0);
         FindClose(hFind);
     }
 #else
@@ -7082,6 +7656,33 @@ const char* wolf_sanitize_float(const char* s) {
 
 /* --- STDLIB-04: Date Object Implementation --- */
 
+static int wolf_parse_iso_datetime(const char* str, struct tm* out, int with_time) {
+    int year = 0, month = 0, day = 0;
+    int hour = 0, minute = 0, second = 0, consumed = 0;
+    int fields;
+    if (with_time) {
+        fields = sscanf(str, "%4d-%2d-%2dT%2d:%2d:%2d%n",
+                        &year, &month, &day, &hour, &minute, &second, &consumed);
+        if (fields != 6) return 0;
+    } else {
+        fields = sscanf(str, "%4d-%2d-%2d%n", &year, &month, &day, &consumed);
+        if (fields != 3) return 0;
+    }
+    if (str[consumed] != '\0' || month < 1 || month > 12 || day < 1 || day > 31 ||
+        hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
+        return 0;
+    }
+    memset(out, 0, sizeof(*out));
+    out->tm_year = year - 1900;
+    out->tm_mon = month - 1;
+    out->tm_mday = day;
+    out->tm_hour = hour;
+    out->tm_min = minute;
+    out->tm_sec = second;
+    out->tm_isdst = -1;
+    return 1;
+}
+
 int64_t wolf_date_create(const char* str) {
     if (!str || !*str) return 0;
     
@@ -7092,14 +7693,12 @@ int64_t wolf_date_create(const char* str) {
 
     /* Try parsing ISO-8601: YYYY-MM-DD */
     struct tm tm;
-    memset(&tm, 0, sizeof(struct tm));
-    if (strptime(str, "%Y-%m-%d", &tm)) {
+    if (wolf_parse_iso_datetime(str, &tm, 0)) {
         return (int64_t)mktime(&tm);
     }
     
     /* Try parsing ISO-8601 with time: YYYY-MM-DDTHH:MM:SS */
-    memset(&tm, 0, sizeof(struct tm));
-    if (strptime(str, "%Y-%m-%dT%H:%M:%S", &tm)) {
+    if (wolf_parse_iso_datetime(str, &tm, 1)) {
         return (int64_t)mktime(&tm);
     }
 
@@ -7434,6 +8033,7 @@ static void wolf_validate_field(wolf_validator_t* v, const char* field,
 }
 
 /* ========== Query Builder (DB-01) ========== */
+#ifndef WOLF_FREESTANDING
 
 /* Fix N1: safe identifier validation to prevent SQL injection in column/table names */
 static const char* wolf_qb_safe_column(const char* key) {
@@ -7535,6 +8135,10 @@ void* wolf_qb_create(void* conn, const char* table) {
      * fails fast rather than silently producing malformed SQL. */
     qb->poisoned    = (conn == NULL) ? 1 : 0;
     if (qb->poisoned) {
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
         wolf_throw("[WOLF-QB] wolf_qb_create: NULL connection — QB poisoned, all operations will abort");
     }
     return qb;
@@ -7605,7 +8209,12 @@ void* wolf_qb_offset(void* qb_ptr, int64_t n) {
 void* wolf_qb_get(void* qb_ptr) {
     wolf_qb_t* qb = (wolf_qb_t*)qb_ptr;
     /* BUG-052: abort on poisoned QB or NULL conn */
-    if (!qb || !qb->conn || qb->poisoned) {
+    if (!qb || !qb->conn || qb->poisoned || wolf_qb_last_error) {
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
+        wolf_qb_last_error = NULL;
         return wolf_array_create();
     }
 
@@ -7680,8 +8289,13 @@ void* wolf_qb_get(void* qb_ptr) {
 void* wolf_qb_first(void* qb_ptr) {
     wolf_qb_t* qb = (wolf_qb_t*)qb_ptr;
     /* BUG-052: abort on poisoned QB */
-    if (!qb || !qb->conn || qb->poisoned) {
+    if (!qb || !qb->conn || qb->poisoned || wolf_qb_last_error) {
         fprintf(stderr, "[WOLF-QB] wolf_qb_first: aborted — QB poisoned or no connection\n");
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
+        wolf_qb_last_error = NULL;
         return NULL;
     }
     qb->limit_n = 1;
@@ -7696,9 +8310,14 @@ int64_t wolf_qb_insert(void* qb_ptr, void* data_ptr) {
     wolf_qb_t* qb   = (wolf_qb_t*)qb_ptr;
     wolf_map_t* data = (wolf_map_t*)data_ptr;
     /* BUG-052: abort on poisoned QB */
-    if (!qb || !qb->conn || qb->poisoned || !data || data->size == 0) {
+    if (!qb || !qb->conn || qb->poisoned || wolf_qb_last_error || !data || data->size == 0) {
         if (qb && qb->poisoned)
             fprintf(stderr, "[WOLF-QB] wolf_qb_insert: aborted — QB poisoned (NULL conn)\n");
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
+        wolf_qb_last_error = NULL;
         return 0;
     }
 
@@ -7740,9 +8359,14 @@ int64_t wolf_qb_update(void* qb_ptr, void* data_ptr) {
     wolf_qb_t* qb   = (wolf_qb_t*)qb_ptr;
     wolf_map_t* data = (wolf_map_t*)data_ptr;
     /* BUG-052: abort on poisoned QB */
-    if (!qb || !qb->conn || qb->poisoned || !data || data->size == 0) {
+    if (!qb || !qb->conn || qb->poisoned || wolf_qb_last_error || !data || data->size == 0) {
         if (qb && qb->poisoned)
             fprintf(stderr, "[WOLF-QB] wolf_qb_update: aborted — QB poisoned (NULL conn)\n");
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
+        wolf_qb_last_error = NULL;
         return 0;
     }
 
@@ -7786,9 +8410,14 @@ int64_t wolf_qb_update(void* qb_ptr, void* data_ptr) {
 int64_t wolf_qb_delete(void* qb_ptr) {
     wolf_qb_t* qb = (wolf_qb_t*)qb_ptr;
     /* BUG-052: abort on poisoned QB — a NULL-conn delete must never reach the DB */
-    if (!qb || !qb->conn || qb->poisoned) {
+    if (!qb || !qb->conn || qb->poisoned || wolf_qb_last_error) {
         if (qb && qb->poisoned)
             fprintf(stderr, "[WOLF-QB] wolf_qb_delete: aborted — QB poisoned (NULL conn)\n");
+        if (wolf_current_res_id != -1) {
+            wolf_http_res_status(wolf_current_res_id, 500);
+            wolf_http_res_write(wolf_current_res_id, "{\"error\":\"db_pool_exhausted\"}");
+        }
+        wolf_qb_last_error = NULL;
         return 0;
     }
 
@@ -7867,6 +8496,7 @@ void* wolf_qb_paginate(void* qb_ptr, int64_t page, int64_t per_page) {
 	return result;
 }
 
+#endif /* WOLF_FREESTANDING */
 /* ================================================================ *
  * Telemetry & Observability (Phase 7)
  * ================================================================ */
@@ -8052,6 +8682,41 @@ void* wolf_closure_get_fn(wolf_closure_t* c) {
 }
 
 /* ================================================================ *
+ * Pub/Sub (LANG-05)                                                *
+ * ================================================================ */
+
+typedef struct wolf_sub {
+    const char* topic;
+    wolf_closure_t* closure;
+    struct wolf_sub* next;
+} wolf_sub_t;
+
+static __thread wolf_sub_t* wolf_tl_subscriptions = NULL;
+
+void wolf_subscribe(const char* topic, wolf_closure_t* closure) {
+    if (!topic || !closure) return;
+    wolf_sub_t* sub = (wolf_sub_t*)wolf_req_alloc(sizeof(wolf_sub_t));
+    sub->topic = wolf_req_strdup(topic);
+    sub->closure = closure;
+    sub->next = wolf_tl_subscriptions;
+    wolf_tl_subscriptions = sub;
+}
+
+void wolf_publish(const char* topic, void* data) {
+    if (!topic) return;
+    wolf_sub_t* current = wolf_tl_subscriptions;
+    while (current) {
+        if (strcmp(current->topic, topic) == 0) {
+            void* (*fn)(wolf_closure_t*, void*) = (void* (*)(wolf_closure_t*, void*))wolf_closure_get_fn(current->closure);
+            if (fn) {
+                fn(current->closure, data);
+            }
+        }
+        current = current->next;
+    }
+}
+
+/* ================================================================ *
  * Host Shell (HMR & Developer Server)                              *
  * ================================================================ */
 #ifdef WOLF_HOST_SHELL
@@ -8164,6 +8829,8 @@ const char* wolf_string_concat_n(int count, ...) {
     *ptr = '\0';
     return result;
 }
-#ifndef WOLF_FREESTANDING
+#if WOLF_HAS_HTTP_ENGINE && !defined(WOLF_FREESTANDING) && !defined(WOLF_COMPILER_TOOL)
 #include "wolf_cgi.c"
+#elif defined(WOLF_FREESTANDING)
+#include "wolf_mcu_stubs.h"
 #endif

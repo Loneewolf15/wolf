@@ -24,6 +24,7 @@ type VarInfo struct {
 	Mutable  bool           // true for var declarations
 	Depth    int            // scope depth where declared
 	Pos      lexer.Position // declaration position
+	IsEnum   bool           // true if variable represents an enum
 }
 
 // NewScope creates a new scope with an optional parent.
@@ -65,6 +66,19 @@ type Resolver struct {
 	resolved   map[string]string // $name -> goName mapping (accumulated)
 	strictMode bool
 	interfaces map[string]*parser.InterfaceDecl // registered interface definitions
+	Enums      map[string]*parser.EnumDecl      // registered enum definitions
+}
+
+// IsEnum returns true if the name refers to an Enum declared in scope.
+func (r *Resolver) IsEnum(name string) bool {
+	info, ok := r.scope.Lookup(name)
+	return ok && info.IsEnum
+}
+
+// GetEnum returns the EnumDecl for the given enum name, if registered.
+func (r *Resolver) GetEnum(name string) (*parser.EnumDecl, bool) {
+	e, ok := r.Enums[name]
+	return e, ok
 }
 
 // New creates a new Resolver.
@@ -74,6 +88,7 @@ func New(file string) *Resolver {
 		file:       file,
 		resolved:   make(map[string]string),
 		interfaces: make(map[string]*parser.InterfaceDecl),
+		Enums:      make(map[string]*parser.EnumDecl),
 	}
 }
 
@@ -114,7 +129,7 @@ func (r *Resolver) defineBuiltins() {
 			GoName: goName,
 			Depth:  0,
 		}
-		r.scope.Define(name, info)
+		r.declareName(name, info)
 		r.resolved[name] = goName
 	}
 }
@@ -194,7 +209,7 @@ func (r *Resolver) resolveStmt(stmt parser.Statement) {
 		r.interfaces[s.Name] = s
 		// Also declare it as a known identifier
 		info := &VarInfo{Name: s.Name, GoName: s.Name, Depth: r.depth, Pos: s.Pos()}
-		r.scope.Define(s.Name, info)
+		r.declareName(s.Name, info)
 		r.resolved[s.Name] = s.Name
 
 	case *parser.TryCatchStmt:
@@ -222,6 +237,9 @@ func (r *Resolver) resolveStmt(stmt parser.Statement) {
 		r.resolveBlock(s.Body)
 
 	case *parser.SuperviseBlockStmt:
+		r.resolveBlock(s.Body)
+
+	case *parser.CronBlockStmt:
 		r.resolveBlock(s.Body)
 
 	case *parser.TraceBlockStmt:
@@ -267,7 +285,7 @@ func (r *Resolver) resolveFuncDecl(f *parser.FuncDecl) {
 			Depth:  r.depth,
 			Pos:    f.Pos(),
 		}
-		r.scope.Define(f.Name, info)
+		r.declareName(f.Name, info)
 		r.resolved[f.Name] = goName
 	}
 
@@ -300,9 +318,11 @@ func (r *Resolver) resolveEnumDecl(e *parser.EnumDecl) {
 		GoName: e.Name,
 		Depth:  r.depth,
 		Pos:    e.Pos(),
+		IsEnum: true,
 	}
-	r.scope.Define(e.Name, info)
+	r.declareName(e.Name, info)
 	r.resolved[e.Name] = e.Name
+	r.Enums[e.Name] = e
 }
 
 func (r *Resolver) resolveClassDecl(c *parser.ClassDecl) {
@@ -313,7 +333,7 @@ func (r *Resolver) resolveClassDecl(c *parser.ClassDecl) {
 		Depth:  r.depth,
 		Pos:    c.Pos(),
 	}
-	r.scope.Define(c.Name, info)
+	r.declareName(c.Name, info)
 	r.resolved[c.Name] = c.Name
 
 	r.pushScope()
@@ -494,7 +514,7 @@ func (r *Resolver) declareVar(name, typeName string, pos lexer.Position) {
 		Depth:    r.depth,
 		Pos:      pos,
 	}
-	r.scope.Define(name, info)
+	r.declareName(name, info)
 	r.resolved[name] = goName
 }
 
@@ -529,6 +549,22 @@ func (r *Resolver) addError(pos lexer.Position, format string, args ...interface
 		Message: fmt.Sprintf(format, args...),
 		Phase:   "resolver",
 	})
+}
+
+func (r *Resolver) addWarning(pos lexer.Position, format string, args ...interface{}) {
+	r.errors = append(r.errors, &lexer.WolfError{
+		Pos:       pos,
+		Message:   fmt.Sprintf(format, args...),
+		Phase:     "resolver",
+		IsWarning: true,
+	})
+}
+
+func (r *Resolver) declareName(name string, info *VarInfo) {
+	if existing, ok := r.scope.LookupLocal(name); ok {
+		r.addWarning(info.Pos, "namespace collision: '%s' is already declared (previously at line %d)", name, existing.Pos.Line)
+	}
+	r.scope.Define(name, info)
 }
 
 // stripDollar removes the $ prefix from a variable name for Go output.

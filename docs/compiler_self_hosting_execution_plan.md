@@ -1,0 +1,264 @@
+# Wolf Compiler Self-Hosting Execution Plan
+
+**Scope:** achieve a verified Wolf compiler bootstrap on Linux and Windows.
+Only work that directly advances this endpoint is in scope until the exit
+criteria are met. Go remains the documented stage-0 bootstrap input. Go
+retirement, LLVM/C++ removal, C runtime replacement, AI/model work, hosting,
+internationalization, and other product tracks are locked until this plan
+passes.
+
+**Status date:** 2026-12-07.
+
+## Goal and endpoint
+
+From a clean checkout on each supported host, a documented bootstrap compiler
+builds Wolf compiler generation A. A builds generation B from the complete
+Wolf compiler source project. B builds generation C. A, B, and C each pass the
+same compiler conformance corpus, including expected diagnostics for rejected
+programs, and each can compile and run the compiler's representative Wolf
+fixture. The build records source revision, bootstrap/toolchain versions,
+target, and A/B/C artifact hashes. Linux and Windows CI must pass this process
+independently without reusing generated files from another host or workflow
+run.
+
+This is **compiler self-hosting**, not Go independence. The initial Go-built
+stage 0 is allowed and retained as the documented recovery path. A/B/C must be
+produced by Wolf generations after stage 0; later removal of Go is its own
+unlock gate.
+
+## Current evidence and gaps
+
+- On 2026-12-07, a fresh-output Windows run passed
+  `WOLF_SELFHOST_FRESH=1 go test -timeout 50m ./cmd/wolf -run
+  '^TestSelfHostCompiler$' -count=1` in 994 seconds. It built stage-0 A, then
+  A/B/C, assembled and verified compiler LLVM, and passed the included
+  Go/A/B/C conformance fixtures. The exact LLVM output from A and B was
+  byte-identical (SHA-256
+  `39779D91D60BB8D7F43876A8B2A02C3594EA7CB78C3A93DACFB898F7B6C7C9D4`).
+  This run used a unique empty output directory, but the source worktree was
+  dirty, so it is not the clean-checkout CI proof required by Gate 5.
+- The same run caught and fixed an undeclared `strval` call in the Wolf LLVM
+  emitter. The new targeted regression checks the runtime declaration, typed
+  argument, and `llvm-as` acceptance.
+- The existing `build-and-test` workflow remains Ubuntu-only for the broad
+  suite. A dedicated clean Linux/Windows self-host matrix has now been added,
+  but its hosted result is pending because the changes have not been pushed.
+- The current roadmap defines full self-hosting as milestones 0–5 passing in
+  CI. Its own status says compiler feature parity and cross-platform gates
+  remain open.
+- The current Windows worktree contains hundreds of modified/generated paths.
+  Preserve them. Do not treat that state as a clean-checkout result or discard
+  it to manufacture one.
+- Local WSL returns `Wsl/E_ACCESSDENIED`; direct Linux-host verification needs
+  a hosted Linux runner or the user's Ubuntu machine.
+- The Windows compiler self-host test skips the POSIX-only API/CGI runtime
+  variants. That does not invalidate the compiler A/B/C result; those runtime
+  variants remain outside this compiler-only endpoint.
+
+## Gates
+
+### Gate 0 — Freeze the evidence boundary
+
+1. Preserve the current worktree and record its revision and dirty state.
+2. Identify the compiler source/test inputs for the gate; exclude generated
+   output, unrelated benchmarks, AI experiments, and runtime product tests.
+3. Run only in a fresh, unique build directory. Never reuse A/B/C outputs from
+   another run or OS.
+4. Record `go version`, LLVM tools, C compiler/linker versions, OS/architecture,
+   compiler flags, and hashes for source inputs and generated A/B/C binaries.
+
+**Pass:** an auditable run can be attributed to exact inputs and tools, and
+does not consume stale artifacts.
+
+### Gate 1 — Stage-0 bootstrap builds A
+
+1. Start from a clean checkout and an empty build-output directory.
+2. Invoke the documented recovery bootstrap once to build compiler A and its
+   host runtime/manifest.
+3. Assert all expected outputs exist, target metadata matches the host, and
+   diagnostics report any unavailable optional target runtime.
+4. Run A on a small compiler fixture and verify the emitted WIR/LLVM.
+
+**Pass:** A was created from current Wolf sources and the declared stage-0
+bootstrap; no old binary or cached LLVM file can satisfy the test.
+
+### Gate 2 — A builds B from the complete compiler project
+
+1. Have A compile the entire `src/compiler` project in strict mode.
+2. Verify the LLVM module, link B, and capture the complete logs and hashes.
+3. Run B on compiler fixtures and confirm its diagnostics and results.
+4. Prove the step did not invoke the Go compiler or Go CLI.
+
+**Pass:** B is built from current Wolf compiler sources by A and passes the
+shared compiler corpus.
+
+### Gate 3 — B builds C and reaches a fixed point
+
+1. Have B compile the complete compiler project in strict mode.
+2. Verify the output, link C, and record its inputs and hash.
+3. Run C on the same compiler corpus and representative Wolf program.
+4. Compare normalized compiler outputs across A/B/C. Require exact binary
+   equality only if the build is designed to be reproducible; otherwise record
+   and explain remaining binary differences while requiring semantic parity.
+
+**Pass:** B builds C without Go participating, and A/B/C behave equivalently
+over the declared corpus.
+
+### Gate 4 — Complete compiler conformance
+
+1. Build a source-feature inventory from Wolf compiler source and the Go
+   compiler's accepted parser/type-checker behavior.
+2. Map each supported construct and diagnostic contract to at least one test.
+3. Run valid and invalid fixtures through Go stage 0 and A/B/C; compare
+   observable behavior, generated module validity, and expected diagnostics.
+4. Add regression cases for every gap found. Unsupported constructs must fail
+   explicitly; silent acceptance or dropped AST operations fail the gate.
+5. Include optimized and unoptimized compiler builds and prove output
+   equivalence for the compiler corpus.
+
+**Pass:** every construct used by the compiler project is covered; all
+documented compiler CLI paths in scope behave consistently across generations.
+
+### Gate 5 — Clean Linux and Windows CI
+
+1. Run the same bootstrap and compiler conformance command on separate clean
+   Linux and Windows hosted runners.
+2. Pin the runner OS families and Go bootstrap version; verify/log LLVM and C
+   tool versions on each run.
+3. Use OS-specific prerequisite setup, but the same Wolf fixtures and pass/fail
+   assertions.
+4. Upload a small provenance artifact containing revision, OS/architecture,
+   tool versions, A/B/C hashes, test result, and relevant failure logs.
+5. Require both host jobs to pass before merging changes that affect compiler
+   bootstrap or semantics.
+
+The workflow checks that LLVM and a native C linker are present, verifies that
+the runner starts from a clean checkout, and saves the full self-host test log
+alongside generated compiler hashes even when a test step fails. This makes a
+red CI result diagnosable from its artifact instead of relying only on the
+short summary shown by the runner.
+
+**Pass:** both operating systems independently build and test A/B/C from clean
+source; no Linux claim rests only on Windows cross-compilation or local notes.
+
+#### Manual reproduction commands
+
+Run these from the repository root. The fresh flag makes each attempt use a
+new output directory. Go is the declared stage-0 bootstrap; LLVM and a native
+C linker are required by the current bootstrap path.
+
+On Ubuntu, install the same host packages as CI, then run the bootstrap test:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+  libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+WOLF_SELFHOST_FRESH=1 go test -timeout 50m ./cmd/wolf \
+  -run '^TestSelfHostCompiler$' -count=1
+```
+
+On Windows PowerShell, install Go and use an MSYS2 UCRT64 environment with
+GCC, LLVM, libsodium, OpenSSL, MariaDB client libraries, and pkgconf available
+on `PATH`, then run:
+
+```powershell
+$env:WOLF_SELFHOST_FRESH = "1"
+go test -timeout 50m ./cmd/wolf -run '^TestSelfHostCompiler$' -count=1
+```
+
+#### Local Linux and Windows results (2026-12-08)
+
+WSL2 Ubuntu is available and the fresh Linux self-host test was run from the
+mounted repository (`/mnt/c/Users/USER/Pictures/wolf-lang`). The host reported
+Linux x86_64, Go 1.26.8, LLVM/Clang 21.1.8, and the required native libraries.
+This Go version differs from the repository's pinned bootstrap version, so this
+run is useful local evidence but is not a replacement for pinned CI.
+
+The first fresh run produced A, B, and C with identical LLVM output hashes
+for all 15 compiler fixtures, but the CGI smoke crashed when a handler set a
+response header. The cause was that the CGI context has no per-request arena,
+while `wolf_http_res_header` assumed one existed. It now falls back to the
+initialized request allocator, as response-body writing already does.
+
+After that fix, the same fresh command passed on WSL Ubuntu:
+`ok wolf/cmd/wolf 190.789s`. This includes the A/B/C build, conformance,
+installation checks, API smoke, and CGI smoke. The fresh outputs are in
+`.wolf-cache/runs/selfhost-994381040`.
+
+A final hardening pass made CGI response-header storage reject incomplete
+header pairs if either allocation fails, setting the response status to 500.
+The fresh Linux gate passed again with that guard:
+`ok wolf/cmd/wolf 264.268s`.
+
+A fresh Windows candidate checkout also passed after the allocation-failure
+guard:
+`ok wolf/cmd/wolf 965.092s`. It built compiler A/B/C, completed the compiler
+fixture and install checks, and skipped the POSIX-only API/CGI runtime test as
+configured. The candidate was cleanly assembled from the selected compiler,
+runtime, test, workflow, and roadmap files; unrelated working-tree changes were
+not included. Windows used Go 1.27.3 and Linux used Go 1.26.8; both differ
+from the Go 1.22 CI pin in `go.mod`.
+
+These are fresh local runs, not clean hosted-runner proof. Gate 5 remains open
+until the repository changes are available to CI, both pinned Linux and
+Windows jobs pass, and their provenance artifacts are recorded. The Windows
+candidate passed locally, but publication and hosted CI are still pending.
+
+### Gate 6 — Publish the self-hosting endpoint
+
+1. Update the compiler workflow documentation with the exact stage-0 recovery
+   command and the clean A/B/C commands.
+2. Record the passing Linux and Windows CI run links and provenance artifacts.
+3. Mark compiler self-hosting complete only after Gates 0–5 pass.
+4. Keep the stage-0 recovery route documented and tested.
+
+**Endpoint:** a contributor can start from source on Linux or Windows, follow
+the bootstrap instructions, obtain equivalent A/B/C compilers, and verify the
+full compiler conformance suite. Only then may the next independent track,
+Go-independent compilation, unlock.
+
+## Locked roadmap after the self-host endpoint
+
+These are ordering notes only. They are not active until Gates 0–6 above pass.
+
+1. **Go-independent release path:** make the Wolf-built compiler the normal
+   compiler; prove a released bootstrap can rebuild from Wolf sources without
+   invoking Go. Retain a documented recovery artifact until the replacement
+   bootstrap is itself reproducible.
+2. **LLVM-independent backend:** grow the existing Wolf-owned machine backend
+   until it covers the supported language and runtime ABI, then compare its
+   behavior against LLVM on the full compiler conformance corpus before
+   changing the default.
+3. **C/C++-independent runtime and linking:** replace each remaining C runtime
+   or native-toolchain dependency behind tests and publish an inventory first.
+   The current compiler path has a C runtime; do not claim a C++ dependency
+   unless the inventory finds one.
+4. **Linux and Windows product support:** keep the self-host bootstrap green
+   on both hosts, then expand the user-facing build, install, runtime, and
+   failure-path matrix beyond the compiler gate.
+5. **Safe-by-default language rules:** document memory and control-flow
+   guarantees, add positive and negative compiler tests, and define what
+   explicit unsafe code permits.
+6. **Unsafe and hardened execution controls:** add explicit opt-in boundaries
+   and enforceable runtime policies; test hostile inputs and isolation before
+   calling the AI/model execution path hardened.
+7. **Internationalization:** establish UTF-8 source, diagnostics, and CLI
+   behavior, then add locale-aware messaging without changing stable error
+   identifiers relied on by tools and agents.
+
+## Execution order and stop rules
+
+Work strictly in gate order. Gate 0 is first because the current worktree is
+dirty; it must be preserved while clean-run inputs are isolated. Gate 1 is the
+first implementation check. Do not advance when a gate has a failing test,
+unexplained artifact drift, missing logs, or reused output. Fix the cause and
+rerun the gate before continuing. Keep unrelated failures visible, but do not
+fold unrelated runtime/product work into the compiler-self-hosting change.
+
+## Research basis
+
+- Rust Compiler Development Guide, [bootstrap stages](https://rustc-dev-guide.rust-lang.org/building/bootstrapping/what-bootstrapping-does.html): stage 0 is the prebuilt compiler, stage 1 is built from current source, stage 2 is rebuilt by the new compiler, and stage 3 can check the same-result property.
+- Go, [installing from source](https://go.dev/doc/install/source): a self-hosting toolchain documents the bootstrap compiler and its minimum version instead of hiding that input.
+- GitHub Docs, [OS matrix jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations): one workflow can run the same job independently across operating systems.
+- GitHub Docs, [secure use of Actions](https://docs.github.com/en/actions/reference/security/secure-use): immutable full commit SHAs are the strongest pin for workflow actions; existing repository action references should be audited when hardening CI.
+- Reproducible Builds, [timestamps and inputs](https://reproducible-builds.org/docs/timestamps/): record source and build environment rather than using timestamps as a proxy for inputs; avoid timestamps and paths that make outputs drift.

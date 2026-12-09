@@ -8,14 +8,14 @@ import (
 
 // Install dependencies listed in wolf.json recursively.
 func Install(projectRoot string) error {
-	manifestPath := filepath.Join(projectRoot, "wolf.json")
+	manifestPath := FindManifestPath(projectRoot)
 	if _, err := os.Stat(manifestPath); os.IsNotExist(err) {
-		return fmt.Errorf("no wolf.json found in %s", projectRoot)
+		return fmt.Errorf("no manifest found in %s", projectRoot)
 	}
 
 	manifest, err := ParseManifest(manifestPath)
 	if err != nil {
-		return fmt.Errorf("failed to parse wolf.json: %w", err)
+		return fmt.Errorf("failed to parse manifest: %w", err)
 	}
 
 	if len(manifest.Dependencies) == 0 {
@@ -51,7 +51,7 @@ func Install(projectRoot string) error {
 			if isLocked {
 				if _, err := os.Stat(pkgDir); err == nil {
 					// Recurse
-					subManifestPath := filepath.Join(pkgDir, "wolf.json")
+					subManifestPath := FindManifestPath(pkgDir)
 					if subManifest, err := ParseManifest(subManifestPath); err == nil {
 						if err := fetchDeps(subManifest.Dependencies); err != nil {
 							return err
@@ -100,7 +100,7 @@ func Install(projectRoot string) error {
 			changed = true
 
 			// Recurse into the newly downloaded package
-			subManifestPath := filepath.Join(pkgDir, "wolf.json")
+			subManifestPath := FindManifestPath(pkgDir)
 			if subManifest, err := ParseManifest(subManifestPath); err == nil {
 				if err := fetchDeps(subManifest.Dependencies); err != nil {
 					return err

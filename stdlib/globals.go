@@ -16,4 +16,6 @@ func session_begin() {}
 func session_set(key string, val string) {}
 func session_get(key string) string { return "" }
 func session_end() {}
+func publish(topic string, data any) {}
+func subscribe(topic string, handler func(any)) {}
 `

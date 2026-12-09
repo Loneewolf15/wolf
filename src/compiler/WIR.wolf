@@ -109,10 +109,12 @@ class WIRFunction {
 class WIRModule {
     public $name = ""
     public $functions = []
+    public $httpHandlers = []
 
     public func __construct($name) {
         $this->name = $name
         $this->functions = []
+        $this->httpHandlers = []
     }
 
     public func addFunction($fn) {

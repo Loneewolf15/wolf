@@ -1,10 +1,12 @@
 package lsp
 
+import "encoding/json"
+
 type RequestMessage struct {
-	JSONRPC string `json:"jsonrpc"`
-	ID      int    `json:"id"`
-	Method  string `json:"method"`
-	Params  []byte `json:"params,omitempty"` // RawMessage
+	JSONRPC string          `json:"jsonrpc"`
+	ID      int             `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
 }
 
 type ResponseMessage struct {
@@ -15,9 +17,9 @@ type ResponseMessage struct {
 }
 
 type NotificationMessage struct {
-	JSONRPC string `json:"jsonrpc"`
-	Method  string `json:"method"`
-	Params  []byte `json:"params,omitempty"` // RawMessage
+	JSONRPC string          `json:"jsonrpc"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
 }
 
 type ErrorObj struct {
@@ -205,3 +207,7 @@ const (
 	SymbolKindOperator      = 25
 	SymbolKindTypeParameter = 26
 )
+
+type DidSaveTextDocumentParams struct {
+	TextDocument TextDocumentIdentifier `json:"textDocument"`
+}

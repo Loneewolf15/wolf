@@ -1,5 +1,3 @@
-rel_name:ok
-local_key:ok
-rel_table:ok
-related_key:ok
-with:wired
+db:connected
+db_setup:ok
+get_eager:ok

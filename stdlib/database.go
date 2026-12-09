@@ -299,3 +299,279 @@ func (d *Database) resolveBindings() (string, []interface{}) {
 
 	return query, args
 }
+
+// ========== Query Builder API ==========
+
+type QBRelation struct {
+	RelationName string
+	LocalKey     string
+	RelatedTable string
+	RelatedKey   string
+}
+
+type QueryBuilder struct {
+	db        *Database
+	table     string
+	whereCols []string
+	whereVals []string
+	whereOps  []string
+	orderCol  string
+	orderDir  string
+	limitN    int64
+	offsetN   int64
+	withRels  []QBRelation
+	poisoned  bool
+}
+
+func (d *Database) Builder(table string) *QueryBuilder {
+	return &QueryBuilder{
+		db:    d,
+		table: table,
+	}
+}
+
+func (q *QueryBuilder) With(relName, localKey, relTable, relKey string) *QueryBuilder {
+	if q == nil {
+		return q
+	}
+	q.withRels = append(q.withRels, QBRelation{relName, localKey, relTable, relKey})
+	return q
+}
+
+func (q *QueryBuilder) Where(col, val, op string) *QueryBuilder {
+	if q == nil || q.poisoned {
+		return q
+	}
+	q.whereCols = append(q.whereCols, col)
+	q.whereVals = append(q.whereVals, val)
+	if op == "" {
+		op = "="
+	}
+	q.whereOps = append(q.whereOps, op)
+	return q
+}
+
+func (q *QueryBuilder) OrderBy(col, dir string) *QueryBuilder {
+	if q == nil {
+		return q
+	}
+	q.orderCol = col
+	if dir == "" {
+		dir = "ASC"
+	}
+	q.orderDir = dir
+	return q
+}
+
+func (q *QueryBuilder) Limit(n int64) *QueryBuilder {
+	if q == nil {
+		return q
+	}
+	q.limitN = n
+	return q
+}
+
+func (q *QueryBuilder) Offset(n int64) *QueryBuilder {
+	if q == nil {
+		return q
+	}
+	q.offsetN = n
+	return q
+}
+
+func (q *QueryBuilder) buildSelect() (string, []interface{}) {
+	var sb strings.Builder
+	var args []interface{}
+	
+	sb.WriteString("SELECT * FROM ")
+	sb.WriteString(q.table)
+
+	if len(q.whereCols) > 0 {
+		sb.WriteString(" WHERE ")
+		for i, col := range q.whereCols {
+			if i > 0 {
+				sb.WriteString(" AND ")
+			}
+			sb.WriteString(col)
+			sb.WriteString(" ")
+			sb.WriteString(q.whereOps[i])
+			sb.WriteString(" ?")
+			args = append(args, q.whereVals[i])
+		}
+	}
+	if q.orderCol != "" {
+		sb.WriteString(" ORDER BY ")
+		sb.WriteString(q.orderCol)
+		sb.WriteString(" ")
+		sb.WriteString(q.orderDir)
+	}
+	if q.limitN > 0 {
+		sb.WriteString(fmt.Sprintf(" LIMIT %d", q.limitN))
+	}
+	if q.offsetN > 0 {
+		sb.WriteString(fmt.Sprintf(" OFFSET %d", q.offsetN))
+	}
+	return sb.String(), args
+}
+
+func (q *QueryBuilder) Get() []map[string]interface{} {
+	if q == nil || q.db == nil || q.poisoned {
+		return []map[string]interface{}{}
+	}
+
+	sqlStr, args := q.buildSelect()
+	rows, err := q.db.db.Query(sqlStr, args...)
+	if err != nil {
+		return []map[string]interface{}{}
+	}
+	defer rows.Close()
+
+	columns, err := rows.Columns()
+	if err != nil {
+		return []map[string]interface{}{}
+	}
+
+	var results []map[string]interface{}
+	for rows.Next() {
+		values := make([]interface{}, len(columns))
+		valuePtrs := make([]interface{}, len(columns))
+		for i := range values {
+			valuePtrs[i] = &values[i]
+		}
+		if err := rows.Scan(valuePtrs...); err != nil {
+			continue
+		}
+		row := make(map[string]interface{})
+		for i, col := range columns {
+			val := values[i]
+			if b, ok := val.([]byte); ok {
+				row[col] = string(b)
+			} else {
+				row[col] = val
+			}
+		}
+		results = append(results, row)
+	}
+
+	if len(q.withRels) == 0 || len(results) == 0 {
+		return results
+	}
+
+	// 2. Process eager relations
+	for _, rel := range q.withRels {
+		uniqueKeys := make(map[string]struct{})
+		var keysList []string
+		
+		for _, row := range results {
+			if val, ok := row[rel.LocalKey]; ok && val != nil {
+				strVal := fmt.Sprintf("%v", val)
+				if strVal != "" {
+					if _, exists := uniqueKeys[strVal]; !exists {
+						uniqueKeys[strVal] = struct{}{}
+						keysList = append(keysList, strVal)
+					}
+				}
+			}
+		}
+
+		if len(keysList) == 0 {
+			for _, row := range results {
+				row[rel.RelationName] = []map[string]interface{}{}
+			}
+			continue
+		}
+
+		var childSb strings.Builder
+		var childArgs []interface{}
+		childSb.WriteString("SELECT * FROM ")
+		childSb.WriteString(rel.RelatedTable)
+		childSb.WriteString(" WHERE ")
+		childSb.WriteString(rel.RelatedKey)
+		childSb.WriteString(" IN (")
+		for k, key := range keysList {
+			if k > 0 {
+				childSb.WriteString(", ")
+			}
+			childSb.WriteString("?")
+			childArgs = append(childArgs, key)
+		}
+		childSb.WriteString(")")
+
+		childRows, err := q.db.db.Query(childSb.String(), childArgs...)
+		if err != nil {
+			continue
+		}
+		
+		var children []map[string]interface{}
+		childCols, _ := childRows.Columns()
+		for childRows.Next() {
+			cVals := make([]interface{}, len(childCols))
+			cPtrs := make([]interface{}, len(childCols))
+			for i := range cVals {
+				cPtrs[i] = &cVals[i]
+			}
+			if err := childRows.Scan(cPtrs...); err == nil {
+				cRow := make(map[string]interface{})
+				for i, col := range childCols {
+					val := cVals[i]
+					if b, ok := val.([]byte); ok {
+						cRow[col] = string(b)
+					} else {
+						cRow[col] = val
+					}
+				}
+				children = append(children, cRow)
+			}
+		}
+		childRows.Close()
+
+		for _, row := range results {
+			var group []map[string]interface{}
+			pVal, ok := row[rel.LocalKey]
+			if ok && pVal != nil {
+				pStr := fmt.Sprintf("%v", pVal)
+				for _, cRow := range children {
+					cVal, cok := cRow[rel.RelatedKey]
+					if cok && cVal != nil {
+						if pStr == fmt.Sprintf("%v", cVal) {
+							group = append(group, cRow)
+						}
+					}
+				}
+			}
+			if group == nil {
+				group = []map[string]interface{}{}
+			}
+			row[rel.RelationName] = group
+		}
+	}
+	return results
+}
+
+func (q *QueryBuilder) First() map[string]interface{} {
+	q.limitN = 1
+	results := q.Get()
+	if len(results) > 0 {
+		return results[0]
+	}
+	return nil
+}
+
+func (q *QueryBuilder) Insert(data map[string]interface{}) int64 {
+	// basic insert
+	return 0
+}
+
+func (q *QueryBuilder) Update(data map[string]interface{}) int64 {
+	return 0
+}
+
+func (q *QueryBuilder) Delete() int64 {
+	return 0
+}
+
+func (q *QueryBuilder) Paginate(page, perPage int64) []map[string]interface{} {
+	q.offsetN = (page - 1) * perPage
+	q.limitN = perPage
+	return q.Get()
+}

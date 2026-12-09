@@ -211,3 +211,93 @@ func ConvertPos(pos lexer.Position) Position {
 	}
 	return Position{Line: l, Character: c}
 }
+
+// FindAllDeclarations returns a list of CompletionItems for user-defined symbols.
+func FindAllDeclarations(program *parser.Program) []CompletionItem {
+	var items []CompletionItem
+	if program == nil {
+		return items
+	}
+
+	var walk func(n parser.Node)
+	walk = func(n parser.Node) {
+		if n == nil {
+			return
+		}
+		
+		switch node := n.(type) {
+		case *parser.FuncDecl:
+			items = append(items, CompletionItem{
+				Label:  node.Name,
+				Kind:   CompletionItemKindFunction,
+				Detail: "user-defined function",
+			})
+			walk(node.Body)
+		case *parser.ClassDecl:
+			items = append(items, CompletionItem{
+				Label:  node.Name,
+				Kind:   CompletionItemKindClass,
+				Detail: "user-defined class",
+			})
+			for _, m := range node.Methods {
+				walk(m)
+			}
+		case *parser.VarDecl:
+			items = append(items, CompletionItem{
+				Label:  node.Name,
+				Kind:   CompletionItemKindVariable,
+				Detail: "variable",
+			})
+			if node.Value != nil {
+				walk(node.Value)
+			}
+		case *parser.AssignStmt:
+			if name := ExprName(node.Target); name != "" {
+				items = append(items, CompletionItem{
+					Label:  name,
+					Kind:   CompletionItemKindVariable,
+					Detail: "variable",
+				})
+			}
+			walk(node.Value)
+		case *parser.Program:
+			for _, stmt := range node.Statements {
+				walk(stmt)
+			}
+		case *parser.BlockStmt:
+			if node != nil {
+				for _, stmt := range node.Statements {
+					walk(stmt)
+				}
+			}
+		case *parser.IfStmt:
+			walk(node.Body)
+			for _, eif := range node.ElseIfs {
+				walk(eif.Body)
+			}
+			walk(node.ElseBody)
+		case *parser.ForStmt:
+			walk(node.Init)
+			walk(node.Body)
+		case *parser.ForeachStmt:
+			walk(node.Body)
+		case *parser.WhileStmt:
+			walk(node.Body)
+		case *parser.TryCatchStmt:
+			walk(node.TryBody)
+			walk(node.CatchBody)
+		}
+	}
+	walk(program)
+	
+	seen := make(map[string]bool)
+	var deduped []CompletionItem
+	for _, item := range items {
+		if !seen[item.Label] {
+			seen[item.Label] = true
+			deduped = append(deduped, item)
+		}
+	}
+	
+	return deduped
+}

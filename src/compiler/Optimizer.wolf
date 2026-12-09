@@ -19,7 +19,7 @@ class Optimizer {
                 $this->optStaticDispatch($b, $varClass)
                 $this->optConcatFusion($b)
                 $this->optConstFold($b)
-                $this->optDeadInstElim($b)
+                // TEMPORARY optimizer isolation probe: dead instruction elimination disabled.
                 
                 $j = intval($j) + 1
             }
@@ -155,9 +155,14 @@ class Optimizer {
     public func optDeadInstElim($block) {
         var $insts = $block->instructions
         var $used = {}
-        var $i = count($insts) - 1
+        // Use a positive remaining-count sentinel instead of allowing the
+        // reverse index to become -1. Negative indices alias the final element
+        // in some runtime paths, which can make this loop revisit that element
+        // forever after it has passed the first instruction.
+        var $i = count($insts)
         
-        while ($i >= 0) {
+        while ($i > 0) {
+            $i = intval($i) - 1
             var $inst = $insts[$i]
             if ($inst->opcode == "concat") {
                 if ($used[$inst->dest] == nil) {
@@ -175,15 +180,15 @@ class Optimizer {
                     $inst->opcode = "nop"
                 }
             } else {
-                if ($inst->op1 != "") { 
+                if ($inst->op1 != "") {
                     var $parts1 = Strings::Split($inst->op1, " ")
                     if (count($parts1) == 2) { $used[$parts1[1]] = true } else { $used[$inst->op1] = true }
                 }
-                if ($inst->op2 != "") { 
-                    $used[$inst->op2] = true 
+                if ($inst->op2 != "") {
+                    var $parts2 = Strings::Split($inst->op2, " ")
+                    if (count($parts2) == 2) { $used[$parts2[1]] = true } else { $used[$inst->op2] = true }
                 }
             }
-            $i = intval($i) - 1
         }
     }
 }

@@ -1,0 +1,5 @@
+class SharedName {
+    public func Identify() {
+        return "I am pkg2 class"
+    }
+}

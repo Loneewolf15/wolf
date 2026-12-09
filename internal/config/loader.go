@@ -359,6 +359,24 @@ func applyKey(cfg *WolfConfig, section, key, val string, line int) error {
 			cfg.Target.Mode = val
 		case "arch":
 			cfg.Target.Arch = val
+		case "shared":
+			b, err := parseBool(val)
+			if err != nil {
+				return errorf("expected true/false, got %q", val)
+			}
+			cfg.Target.Shared = b
+		case "static":
+			b, err := parseBool(val)
+			if err != nil {
+				return errorf("expected true/false, got %q", val)
+			}
+			cfg.Target.Static = b
+		case "cgi":
+			b, err := parseBool(val)
+			if err != nil {
+				return errorf("expected true/false, got %q", val)
+			}
+			cfg.Target.CGI = b
 		default:
 			return errorf("unknown key")
 		}
