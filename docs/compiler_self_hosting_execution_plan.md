@@ -7,7 +7,7 @@ retirement, LLVM/C++ removal, C runtime replacement, AI/model work, hosting,
 internationalization, and other product tracks are locked until this plan
 passes.
 
-**Status date:** 2026-12-07.
+**Status date:** 2026-12-08.
 
 ## Goal and endpoint
 
@@ -231,16 +231,21 @@ required fixture and packaging files are included in the source snapshot.
 
 ### Gate 6 — Publish the self-hosting endpoint
 
-1. Update the compiler workflow documentation with the exact stage-0 recovery
-   command and the clean A/B/C commands.
-2. Record the passing Linux and Windows CI run links and provenance artifacts.
-3. Mark compiler self-hosting complete only after Gates 0–5 pass.
-4. Keep the stage-0 recovery route documented and tested.
+1. Document the stage-0 recovery command and the clean A/B/C verification
+   command in the README and this plan.
+2. Record the passing Linux and Windows CI run and their provenance artifacts.
+3. Keep the Go stage-0 recovery path explicit; it is not Go independence.
 
 **Endpoint:** a contributor can start from source on Linux or Windows, follow
 the bootstrap instructions, obtain equivalent A/B/C compilers, and verify the
 full compiler conformance suite. Only then may the next independent track,
 Go-independent compilation, unlock.
+
+**Status:** Gates 0–6 are documented and the compiler self-host endpoint is
+verified. Hosted workflow run [92](https://github.com/Loneewolf15/wolf/actions/runs/48207630607)
+passed the Linux and Windows clean A/B/C jobs and the broad build/machine-code
+smoke job. The README now describes the current capability and recovery path
+without claiming Go or LLVM independence.
 
 ## Locked roadmap after the self-host endpoint
 

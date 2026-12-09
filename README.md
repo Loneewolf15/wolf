@@ -243,16 +243,42 @@ Wolf Source (.wolf)
   Native Binary
 ```
 
-The compiler is written in **Go**. The runtime (`wolf_runtime.c`) is a portable C library linked at compile time — it provides the 110+ stdlib functions, memory management, HTTP server, and database drivers.
+The recovery CLI and bootstrap driver are written in **Go**. The self-hosted
+compiler is built from Wolf sources. The runtime (`wolf_runtime.c`) is a
+portable C library linked at compile time; it provides the standard library,
+memory management, HTTP server, and database drivers.
 
-### Self-Hosting (Alpha)
-Wolf's compiler is being rewritten in Wolf. Currently, Phases 1-4 (Lexing, Parsing, Scope Resolution, and Type Checking) run natively as compiled Wolf binaries with zero Go involvement. 
+### Compiler Self-Hosting (Verified on Linux and Windows)
+Wolf's compiler source is written in Wolf and can compile itself through a clean
+A/B/C bootstrap on both Linux and Windows. A clean hosted CI run verified that
+each generation builds the next and passes the compiler conformance checks.
+The current recovery compiler and command-line launcher are still Go-based;
+this milestone is compiler self-hosting, not Go independence. LLVM and the C
+runtime are also still part of the build path.
 
-When invoking the self-hosted compiler:
-- **Single-File Mode (`wolf-self <file>`)**: Analyzes a single file in isolation. Dependencies (like imported classes) are not automatically loaded, which may result in intentional `RESOLVE ERROR: unknown class` outputs.
-- **Project Mode (`wolf-self --project <dir>`)**: *(Coming Soon)* Runs AutoDiscover in Wolf to load the full source tree before analysis, resolving cross-file dependencies.
+From the repository root, the one-command verification is:
 
-LLVM IR emission (Phase 5) is targeted for Q1 2027, at which point Wolf becomes fully self-hosting.
+```sh
+WOLF_SELFHOST_FRESH=1 go test -timeout 50m ./cmd/wolf \
+  -run '^TestSelfHostCompiler$' -count=1
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:WOLF_SELFHOST_FRESH = "1"
+go test -timeout 50m ./cmd/wolf -run '^TestSelfHostCompiler$' -count=1
+```
+
+For the stage-0 recovery path, the Go CLI can build the Wolf compiler source:
+
+```sh
+go run ./cmd/wolf build src/compiler/main.wolf --bootstrap
+```
+
+The CI job records the exact runner, tool versions, test output, and generated
+compiler hashes. See the [self-hosting execution plan](docs/compiler_self_hosting_execution_plan.md)
+for Linux and Windows dependencies, results, and the next roadmap gates.
 
 ---
 
