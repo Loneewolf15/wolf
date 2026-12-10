@@ -453,7 +453,8 @@ class WolfNativeBuildDriver {
             $li = intval($li) + 1
         }
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
-            $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+            var $linkArgsDebug = wolf_json_encode($linkArgs)
+            $this->fail("native linker failed (linker=" .. $linker .. ", args=" .. $linkArgsDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
         if (intval(wolf_file_replace($candidatePath, $output)) != 1) {
             $this->fail("could not atomically install executable at " .. $output, $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
