@@ -383,28 +383,29 @@ requirements. It is not a claim that these dependencies have been removed.
    test succeeds on each host.
 
 **Status: complete.** GitHub Actions run
-[98](https://github.com/Loneewolf15/wolf/actions/runs/48485299379) passed all
-three jobs and created both host bundles:
+[99](https://github.com/Loneewolf15/wolf/actions/runs/48487010701) passed all
+three jobs. Each host job archived its relocated install prefix, extracted the
+archive, put a failing Go sentinel first on PATH, and built and ran the
+`wolf-bundle-ok` fixture before uploading that exact archive:
 
-- [Linux x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48485299379/artifacts/16371947525), SHA-256 `fc1fe2a1a1b9af3151ec4921cda892f5da0000166f49525b22c990bfb71040b3`
-- [Windows x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48485299379/artifacts/16372028826), SHA-256 `edec55e54b28e00d1c10eb69611afcf106285dd330c7dc364fdc05eab9d409a2`
+- [Linux x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48487010701/artifacts/16373740138), SHA-256 `348d744f0ee86f882c42483df4c2aba3668f1e01dfdb6851aca76bfa8c0ed2cd`
+- [Windows x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48487010701/artifacts/16372699330), SHA-256 `5e1c764ff1fb210d82b694fb5266d6d8d60ca72ad522c26be1bee2bc1eb97c5a`
 
-These are CI verification artifacts, not release packages. They were produced
-from the passing relocation test and include a note about external build tools.
+These are CI verification artifacts, not release packages. They still require
+the host LLVM tools, linker, and listed system libraries to compile applications.
 
 ## Next implementation gate: verify extracted compiler bundles
 
-1. Download the Linux and Windows artifacts from run 98 in their matching
-   hosted jobs, extract each into a fresh directory, and verify the archive
-   checksum before using it.
-2. Put a failing Go sentinel first on PATH; use only the extracted compiler and
-   its relative manifest/runtime paths to build a small Wolf fixture.
-3. Run the fixture and record output and hashes. Keep LLVM, native linker, and
-   system library prerequisites explicit for each host.
+1. Add a bootstrap route that creates compiler A from Wolf source without
+   invoking the Go recovery CLI.
+2. Keep the Go stage-0 route available as recovery while A-built B and B-built C
+   rebuild checks run with Go blocked on both hosts.
+3. Publish only after clean-host A/B/C verification and the extracted-bundle
+   fixture smoke pass on Linux and Windows.
 
-**Pass:** each exact uploaded archive extracts cleanly and builds/runs the same
-fixture under its matching OS with Go blocked. This still does not eliminate
-the Go stage-0 used to create A in CI, or the external LLVM/linker dependencies.
+**Pass:** users can obtain compiler A from Wolf source without Go on both hosts,
+then rebuild B and C and compile a fixture. LLVM, native linkers, and system
+libraries remain separate dependency-removal gates.
 
 ## Execution order and stop rules
 
