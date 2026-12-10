@@ -273,13 +273,22 @@ jobs:
             $fixtureOutput = Join-Path $projectDir 'bundle-smoke'
           }
           $manifestPath = Join-Path $extractDir 'lib/wolf/selfhost-toolchain.json'
+          $compilerSource = Join-Path $env:GITHUB_WORKSPACE 'src/compiler/main.wolf'
+          $compilerProject = Join-Path $env:GITHUB_WORKSPACE 'src/compiler'
+          $generationB = Join-Path $projectDir 'wolf-b'
+          $generationC = Join-Path $projectDir 'wolf-c'
+          if ($env:RUNNER_OS -eq 'Windows') { $generationB += '.exe'; $generationC += '.exe' }
           $fixtureSource = Join-Path $projectDir 'main.wolf'
           'print("wolf-bundle-ok")' | Set-Content $fixtureSource
           $oldPath = $env:PATH
           try {
             $env:PATH = "$guardDir$([IO.Path]::PathSeparator)$oldPath"
-            $buildOutput = & $compilerPath build --manifest $manifestPath --project $projectDir --strict -o $fixtureOutput $fixtureSource 2>&1
-            if ($LASTEXITCODE -ne 0) { throw "Extracted compiler failed to build fixture: $buildOutput" }
+            $buildB = & $compilerPath build --manifest $manifestPath --project $compilerProject --strict --no-opt -o $generationB $compilerSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Extracted generation A failed to build B: $buildB" }
+            $buildC = & $generationB build --manifest $manifestPath --project $compilerProject --strict --no-opt -o $generationC $compilerSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Generation B failed to build C: $buildC" }
+            $buildOutput = & $generationC build --manifest $manifestPath --project $projectDir --strict -o $fixtureOutput $fixtureSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Generation C failed to build fixture: $buildOutput" }
             $fixtureResult = & $fixtureOutput 2>&1
             if ($LASTEXITCODE -ne 0 -or ($fixtureResult -join "`n").Trim() -ne 'wolf-bundle-ok') {
               throw "Extracted compiler fixture failed: exit=$LASTEXITCODE output=$fixtureResult"
@@ -287,7 +296,7 @@ jobs:
           } finally {
             $env:PATH = $oldPath
           }
-          "bundle smoke: passed ($($fixtureResult -join ' '))" | Add-Content compiler-bootstrap-provenance.txt
+          "Go-blocked A-to-B-to-C bundle smoke: passed ($($fixtureResult -join ' '))" | Add-Content compiler-bootstrap-provenance.txt
 
       - name: Upload compiler bootstrap provenance
         if: always()

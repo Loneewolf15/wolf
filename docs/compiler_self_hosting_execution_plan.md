@@ -394,18 +394,27 @@ archive, put a failing Go sentinel first on PATH, and built and ran the
 These are CI verification artifacts, not release packages. They still require
 the host LLVM tools, linker, and listed system libraries to compile applications.
 
-## Next implementation gate: verify extracted compiler bundles
+## Next implementation gate: rebuild from the published Wolf seed
 
-1. Add a bootstrap route that creates compiler A from Wolf source without
-   invoking the Go recovery CLI.
-2. Keep the Go stage-0 route available as recovery while A-built B and B-built C
-   rebuild checks run with Go blocked on both hosts.
-3. Publish only after clean-host A/B/C verification and the extracted-bundle
-   fixture smoke pass on Linux and Windows.
+A compiler cannot be built from its own source with no compiler binary at all:
+bootstrapping needs a seed executable. The practical Go-independence milestone
+is to publish the verified A bundle as that seed, so Wolf developers do not
+need Go installed to rebuild the compiler. CI may still use the Go recovery
+compiler to create release seed A until another trusted seed-generation path
+is established.
 
-**Pass:** users can obtain compiler A from Wolf source without Go on both hosts,
-then rebuild B and C and compile a fixture. LLVM, native linkers, and system
-libraries remain separate dependency-removal gates.
+1. On each clean host, extract the exact A bundle and block Go from PATH.
+2. Use A's `wolf build --no-opt` to compile `src/compiler/main.wolf` into B;
+   use B to build C from the same Wolf sources.
+3. Use C to build and run a Wolf fixture. Keep LLVM, the native linker, and
+   system libraries explicit as host prerequisites.
+4. Record hashes and smoke output, then provide the bundles as developer
+   downloads while retaining the Go recovery path for release engineering.
+
+**Pass:** a developer with the host's documented LLVM/linker dependencies can
+start from the Wolf seed bundle, rebuild B and C, and compile a fixture without
+installing Go. This removes Go from the developer build workflow; it does not
+yet remove Go from the process used to create the first published seed.
 
 ## Execution order and stop rules
 

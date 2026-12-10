@@ -279,12 +279,17 @@ class WolfNativeBuildDriver {
         var $targetMode = "script"
         var $strict = false
         var $strictMode = "non-strict"
+        var $optimize = true
+        var $optimizeMode = "optimized"
         var $i = 2
         while ($i < $argc) {
             var $arg = wolf_argv($i)
             if ($arg == "--strict") {
                 $strict = true
                 $strictMode = "strict"
+            } else if ($arg == "--no-opt") {
+                $optimize = false
+                $optimizeMode = "no-opt"
             } else if ($arg == "--project" || $arg == "-o" || $arg == "--manifest" || $arg == "--target") {
                 var $next = intval($i) + 1
                 if ($next >= $argc) {
@@ -314,7 +319,7 @@ class WolfNativeBuildDriver {
         }
 
         if ($source == "" || !wolf_str_ends_with($source, ".wolf")) {
-            print("usage: wolf build [--target script|api|cgi] [--strict] [--project dir] [--manifest file] [-o output] <source.wolf>")
+            print("usage: wolf build [--target script|api|cgi] [--strict] [--no-opt] [--project dir] [--manifest file] [-o output] <source.wolf>")
             wolf_system_exit(1)
         }
         if ($targetMode != "script" && $targetMode != "api" && $targetMode != "cgi") {
@@ -368,7 +373,7 @@ class WolfNativeBuildDriver {
         }
 
         var $compilerPath = wolf_argv(0)
-        var $cacheKey = $this->projectCacheKey($source, $sourceText, $project, $manifestText, $strictMode .. ":" .. $targetMode, $compilerPath, $target .. ":" .. $targetMode)
+        var $cacheKey = $this->projectCacheKey($source, $sourceText, $project, $manifestText, $strictMode .. ":" .. $targetMode .. ":" .. $optimizeMode, $compilerPath, $target .. ":" .. $targetMode)
         if ($cacheKey == "") {
             print("wolf build: could not fingerprint the running compiler executable")
             wolf_system_exit(1)
@@ -382,7 +387,7 @@ class WolfNativeBuildDriver {
             }
         }
 
-        var $compiler = new WolfCompiler($source, $sourceText, $strict, $project, false, true, false, true)
+        var $compiler = new WolfCompiler($source, $sourceText, $strict, $project, false, true, false, $optimize)
         $compiler->captureLLVM = true
         $compiler->target = $targetMode
         $compiler->Compile()
