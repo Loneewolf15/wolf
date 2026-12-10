@@ -394,7 +394,7 @@ archive, put a failing Go sentinel first on PATH, and built and ran the
 These are CI verification artifacts, not release packages. They still require
 the host LLVM tools, linker, and listed system libraries to compile applications.
 
-## Next implementation gate: rebuild from the published Wolf seed
+## Rebuild from the published Wolf seed
 
 A compiler cannot be built from its own source with no compiler binary at all:
 bootstrapping needs a seed executable. The practical Go-independence milestone
@@ -408,13 +408,49 @@ is established.
    use B to build C from the same Wolf sources.
 3. Use C to build and run a Wolf fixture. Keep LLVM, the native linker, and
    system libraries explicit as host prerequisites.
-4. Record hashes and smoke output, then provide the bundles as developer
-   downloads while retaining the Go recovery path for release engineering.
+4. Record archive hashes and smoke output. Keep the Go recovery path for
+   release engineering until a separate seed-generation path is established.
 
-**Pass:** a developer with the host's documented LLVM/linker dependencies can
-start from the Wolf seed bundle, rebuild B and C, and compile a fixture without
-installing Go. This removes Go from the developer build workflow; it does not
-yet remove Go from the process used to create the first published seed.
+**Status: complete.** GitHub Actions run
+[48614298063](https://github.com/Loneewolf15/wolf/actions/runs/48614298063)
+passed the full build/test job and the clean Linux and Windows self-host jobs.
+Each host extracted its exact archive, put a failing Go sentinel first on PATH,
+then built B from A, C from B, and a runnable fixture from C. Both reported
+`wolf-bundle-ok`.
+
+The bundle test exposed a runtime bug: JSON object values kept nested arrays in
+a tagged wrapper, while `wolf_index_get` checked the wrapper as if it were the
+array. Indexing values such as linker flags therefore returned null in compiler
+B. `wolf_index_get` and `wolf_index_set` now unwrap tagged arrays and maps, and
+the A/B/C conformance suite includes a nested JSON array regression.
+
+- [Linux compiler bundle](https://github.com/Loneewolf15/wolf/actions/runs/48614298063/artifacts/16438131023), SHA-256 `ea8d3163dc76a0b108af65da4d2f97cc250c34fe2678560c5403684e56c3bad2`
+- [Windows compiler bundle](https://github.com/Loneewolf15/wolf/actions/runs/48614298063/artifacts/16437549223), SHA-256 `a90331bb7b5b29d818e3988c0357e88ea785b54ed124e146a9f2b06e3c4ad88c`
+
+This proves that developers can rebuild B and C and build a fixture from the
+verified seed bundles without Go installed. The seed A in CI is still created
+by the Go recovery path, and the bundles still need LLVM, a native linker, and
+the listed system libraries. These CI artifacts are verification outputs, not
+official release packages.
+
+## Next implementation gate: independent seed and release workflow
+
+The user-facing compiler rebuild is now Go-free once a seed bundle exists. The
+remaining Go dependency is how the first seed A is created and verified.
+
+1. Define a documented seed trust process: source revision, build inputs,
+   compiler/runtime hashes, and reproducible CI provenance.
+2. Use a previously verified Wolf seed to produce the next seed candidate on
+   each host, then compare its behavior and generated compiler hashes with the
+   Go-recovery seed.
+3. Add a release workflow that can publish those verified artifacts while
+   clearly listing LLVM, linker, and system-library prerequisites.
+4. Keep the Go recovery build as fallback until the Wolf-produced seed can
+   reproduce the release candidate consistently on both hosts.
+
+**Pass:** the normal release candidate is produced and checked from a prior
+Wolf seed on Linux and Windows; the Go recovery path remains available only as
+a documented fallback.
 
 ## Execution order and stop rules
 
