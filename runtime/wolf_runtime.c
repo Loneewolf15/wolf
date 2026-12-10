@@ -3301,6 +3301,16 @@ void* wolf_map_get(void* map_ptr, const char* key) {
 
 void* wolf_index_get(void* container, void* index) {
     if (!container) return NULL;
+    // Values retrieved from a map may keep their tagged array/map wrapper.
+    // Unwrap before checking the container magic, just as array_length/get do.
+    if (wolf_is_tagged_value(container)) {
+        wolf_value_t* tagged = (wolf_value_t*)container;
+        if (tagged->type == WOLF_TYPE_ARRAY || tagged->type == WOLF_TYPE_MAP) {
+            container = tagged->val.ptr;
+        } else {
+            return NULL;
+        }
+    }
     uint64_t kind = *(const uint64_t*)container;
     if (kind == WOLF_ARRAY_MAGIC) {
         return wolf_array_get(container, wolf_intval(index));
@@ -3313,6 +3323,14 @@ void* wolf_index_get(void* container, void* index) {
 
 void wolf_index_set(void* container, void* index, void* value) {
     if (!container) return;
+    if (wolf_is_tagged_value(container)) {
+        wolf_value_t* tagged = (wolf_value_t*)container;
+        if (tagged->type == WOLF_TYPE_ARRAY || tagged->type == WOLF_TYPE_MAP) {
+            container = tagged->val.ptr;
+        } else {
+            return;
+        }
+    }
     uint64_t kind = *(const uint64_t*)container;
     if (kind == WOLF_MAP_MAGIC) {
         wolf_map_set(container, wolf_value_unwrap_string(index), value);

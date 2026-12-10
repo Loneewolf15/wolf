@@ -901,6 +901,13 @@ func TestSelfHostCompiler(t *testing.T) {
 			want: "42",
 		},
 		{
+			name: "nested_json_array_index",
+			source: "var $manifest = wolf_json_decode(\"{\\\"segments\\\":[\\\"-g\\\",\\\"-pthread\\\"]}\")\n" +
+				"var $segments = $manifest[\"segments\"]\n" +
+				"print($segments[0])\n",
+			want: "-g",
+		},
+		{
 			name: "classes",
 			source: "class Point {\n" +
 				"  $x: int\n" +
