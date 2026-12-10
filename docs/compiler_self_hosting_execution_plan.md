@@ -350,18 +350,42 @@ listing LLVM, linker, and system-library dependencies that remain external.
 3. Extend the install regression to move the whole prefix, hide the original
    bootstrap runtime, and compile and run a Wolf fixture from outside the
    repository with Go blocked.
-4. Keep release bundles blocked until the moved-prefix test passes on clean
-   Linux and Windows runners and the remaining external linker inputs are
-   recorded per host.
+4. After the moved-prefix test passes, package per-host bundles and record
+   the LLVM, native linker, and system-library requirements for each host.
 
 **Pass:** a Wolf-installed toolchain works after its directory is moved on both
 hosts, with no Go invocation. This proves compiler/runtime relocation; it does
 not yet bundle LLVM, the native linker, or third-party system libraries.
 
-**Local verification:** the complete `TestSelfHostCompiler` test passed on
-Windows with a fresh cache in 832.530 seconds, including prefix relocation,
+**Status: complete.** The complete `TestSelfHostCompiler` test passed locally
+on Windows with a fresh cache in 832.530 seconds, including prefix relocation,
 build and run from outside the checkout, hidden bootstrap runtime, and the Go
-invocation guard. Clean hosted Linux and Windows runs are pending.
+invocation guard. GitHub Actions run [97](https://github.com/Loneewolf15/wolf/actions/runs/48242948998)
+passed the clean Linux and Windows self-host jobs and the full build/test job.
+
+- [Linux compiler self-host artifact](https://github.com/Loneewolf15/wolf/actions/runs/48242948998/artifacts/16254129662), SHA-256 `51d528e245e724f9da4f58ea85d701492ae62cf1d22046362956c3866af4a02a`
+- [Windows compiler self-host artifact](https://github.com/Loneewolf15/wolf/actions/runs/48242948998/artifacts/16255244214), SHA-256 `97ad279df56fb5dbe0c2bb5ba54b1caec53c1405fc6c0e97c2477dfb7aa3baa7`
+
+The next packaging gate creates per-host compiler bundles from the verified
+relocated install prefix. The bundle must include the compiler, runtime, and
+manifest, plus a plain-text inventory of external tools and system-library
+requirements. It is not a claim that these dependencies have been removed.
+
+## Next implementation gate: host-specific compiler bundle
+
+1. Have clean Linux and Windows self-host jobs package only the installed
+   `relocated-prefix` produced by the passing relocation test.
+2. Include the compiler, runtime object, relative-path manifest, and package
+   note with the source revision and external LLVM/linker/system-library
+   requirements.
+3. Publish CI artifacts with platform names and checksums. Keep these as
+   verification artifacts until extraction and a Go-blocked compile/run smoke
+   test succeeds on each host.
+
+**Pass:** each hosted job creates one identifiable bundle for its host and the
+following gate extracts that exact archive and builds/runs a Wolf fixture with
+Go blocked. This still starts from a Go-built stage 0 in CI and still requires
+the host's LLVM tools, linker, and system libraries.
 
 ## Execution order and stop rules
 

@@ -211,6 +211,41 @@ jobs:
             Where-Object { $_.Name -match '(bootstrap-build|native-selfhost).*\.(log|ll)$' } |
             ForEach-Object { "artifact: $($_.FullName)" | Add-Content compiler-bootstrap-provenance.txt }
 
+      - name: Package relocatable Wolf compiler bundle
+        shell: pwsh
+        run: |
+          $prefixes = @(Get-ChildItem .wolf-cache/runs -Directory -ErrorAction Stop | ForEach-Object {
+            Join-Path $_.FullName 'wolf_out/relocated-prefix'
+          } | Where-Object {
+            $compilerName = if ($env:RUNNER_OS -eq 'Windows') { 'wolf.exe' } else { 'wolf' }
+            (Test-Path (Join-Path $_ "bin/$compilerName")) -and
+              (Test-Path (Join-Path $_ 'lib/wolf/selfhost-toolchain.json'))
+          })
+          if ($prefixes.Count -ne 1) {
+            throw "Expected exactly one verified relocated compiler prefix; found $($prefixes.Count)."
+          }
+          $prefix = $prefixes[0]
+          $manifestPath = Join-Path $prefix 'lib/wolf/selfhost-toolchain.json'
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $packageInfo = @(
+            "revision: $(git rev-parse HEAD)"
+            "host: ${{ runner.os }} ${{ runner.arch }}"
+            "compiler: $($manifest.compiler)"
+            "runtime: $($manifest.runtime_object)"
+            "llvm-as: required on PATH"
+            "llc: required on PATH"
+            "linker: $($manifest.linker)"
+            'system libraries: see selfhost-toolchain.json link_args'
+            'Go: not required after the compiler bundle is built'
+          )
+          $packageInfo | Set-Content (Join-Path $prefix 'PACKAGE-INFO.txt')
+          if ($env:RUNNER_OS -eq 'Windows') {
+            Compress-Archive -Path (Join-Path $prefix '*') -DestinationPath wolf-toolchain-windows-x64.zip
+          } else {
+            tar -czf wolf-toolchain-linux-x64.tar.gz -C $prefix .
+            if ($LASTEXITCODE -ne 0) { throw 'Could not archive the Linux compiler prefix.' }
+          }
+
       - name: Upload compiler bootstrap provenance
         if: always()
         uses: actions/upload-artifact@v4
@@ -224,3 +259,11 @@ jobs:
             .wolf-cache/runs/**/native-selfhost*.ll
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Upload relocatable compiler bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolf-toolchain-${{ matrix.os }}
+          path: wolf-toolchain-*
+          if-no-files-found: error
+          retention-days: 30
