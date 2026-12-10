@@ -455,7 +455,7 @@ class WolfNativeBuildDriver {
         }
         if (!$outputReplaced || !$objectReplaced) {
             var $linkTemplateDebug = wolf_json_encode($linkArgsTemplate)
-            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments (output=" .. $outputReplaced .. ", object=" .. $objectReplaced .. ", template=" .. $linkTemplateDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments (output=" .. $outputReplaced .. ", object=" .. $objectReplaced .. ", scanned=" .. $li .. ", count=" .. count($linkArgsTemplate) .. ", template=" .. $linkTemplateDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
             $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
