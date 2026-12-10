@@ -287,6 +287,14 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Extracted generation A failed to build B: $buildB" }
             $buildC = & $generationB build --manifest $manifestPath --project $compilerProject --strict --no-opt -o $generationC $compilerSource 2>&1
             if ($LASTEXITCODE -ne 0) { throw "Generation B failed to build C: $buildC" }
+            $hashB = (Get-FileHash $generationB -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashC = (Get-FileHash $generationC -Algorithm SHA256).Hash.ToLowerInvariant()
+            "generation B sha256: $hashB" | Add-Content compiler-bootstrap-provenance.txt
+            "generation C sha256: $hashC" | Add-Content compiler-bootstrap-provenance.txt
+            if ($hashB -ne $hashC) {
+              throw "Stage 2 compiler mismatch: B sha256=$hashB; C sha256=$hashC"
+            }
+            'Stage 2 reproducibility: B and C are byte-identical' | Add-Content compiler-bootstrap-provenance.txt
             $buildOutput = & $generationC build --manifest $manifestPath --project $projectDir --strict -o $fixtureOutput $fixtureSource 2>&1
             if ($LASTEXITCODE -ne 0) { throw "Generation C failed to build fixture: $buildOutput" }
             $fixtureResult = & $fixtureOutput 2>&1

@@ -433,7 +433,24 @@ by the Go recovery path, and the bundles still need LLVM, a native linker, and
 the listed system libraries. These CI artifacts are verification outputs, not
 official release packages.
 
-## Next implementation gate: independent seed and release workflow
+## Next implementation gate: Stage 2 compiler reproducibility
+
+The no-Go A/B/C smoke proves each compiler generation can build the next and
+that C can build an application. It does not yet prove the compiler output has
+converged to identical bits. The next check compares B and C directly.
+
+1. Hash each generated compiler immediately after the extracted bundle builds
+   B and B builds C.
+2. Require the hashes to match on Linux and Windows.
+3. Store both hashes in the bootstrap provenance alongside the seed archive
+   hash and the fixture output.
+4. If they differ, compare the compiler-generated LLVM, linker arguments, and
+   build inputs before accepting the gate; do not mask the mismatch.
+
+**Pass:** B and C are byte-identical on both hosts, and C still builds and runs
+the Go-blocked fixture.
+
+## Following gate: independent seed and release workflow
 
 The user-facing compiler rebuild is now Go-free once a seed bundle exists. The
 remaining Go dependency is how the first seed A is created and verified.
