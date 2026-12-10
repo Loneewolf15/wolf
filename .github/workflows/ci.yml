@@ -241,10 +241,53 @@ jobs:
           $packageInfo | Set-Content (Join-Path $prefix 'PACKAGE-INFO.txt')
           if ($env:RUNNER_OS -eq 'Windows') {
             Compress-Archive -Path (Join-Path $prefix '*') -DestinationPath wolf-toolchain-windows-x64.zip
+            $bundlePath = 'wolf-toolchain-windows-x64.zip'
           } else {
             tar -czf wolf-toolchain-linux-x64.tar.gz -C $prefix .
             if ($LASTEXITCODE -ne 0) { throw 'Could not archive the Linux compiler prefix.' }
+            $bundlePath = 'wolf-toolchain-linux-x64.tar.gz'
           }
+          $bundleHash = (Get-FileHash $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "bundle sha256: $bundleHash" | Add-Content compiler-bootstrap-provenance.txt
+
+          # Exercise the exact archive bytes that will be uploaded below.
+          $smokeRoot = Join-Path $env:RUNNER_TEMP ('wolf-bundle-smoke-' + [guid]::NewGuid().ToString('N'))
+          $extractDir = Join-Path $smokeRoot 'extracted'
+          $projectDir = Join-Path $smokeRoot 'project'
+          $guardDir = Join-Path $smokeRoot 'guard'
+          New-Item -ItemType Directory -Path $extractDir,$projectDir,$guardDir -Force | Out-Null
+          if ($env:RUNNER_OS -eq 'Windows') {
+            Expand-Archive -LiteralPath $bundlePath -DestinationPath $extractDir
+            $compilerPath = Join-Path $extractDir 'bin/wolf.exe'
+            $guardName = 'go.cmd'
+            "@echo unexpected Go invocation 1>&2`r`n@exit /b 97`r`n" | Set-Content (Join-Path $guardDir $guardName)
+            $fixtureOutput = Join-Path $projectDir 'bundle-smoke.exe'
+          } else {
+            tar -xzf $bundlePath -C $extractDir
+            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Linux compiler archive.' }
+            $compilerPath = Join-Path $extractDir 'bin/wolf'
+            $guardName = 'go'
+            "#!/bin/sh`necho 'unexpected Go invocation' >&2`nexit 97`n" | Set-Content (Join-Path $guardDir $guardName)
+            chmod +x (Join-Path $guardDir $guardName)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not make the Go sentinel executable.' }
+            $fixtureOutput = Join-Path $projectDir 'bundle-smoke'
+          }
+          $manifestPath = Join-Path $extractDir 'lib/wolf/selfhost-toolchain.json'
+          $fixtureSource = Join-Path $projectDir 'main.wolf'
+          'print("wolf-bundle-ok")' | Set-Content $fixtureSource
+          $oldPath = $env:PATH
+          try {
+            $env:PATH = "$guardDir$([IO.Path]::PathSeparator)$oldPath"
+            $buildOutput = & $compilerPath build --manifest $manifestPath --project $projectDir --strict -o $fixtureOutput $fixtureSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Extracted compiler failed to build fixture: $buildOutput" }
+            $fixtureResult = & $fixtureOutput 2>&1
+            if ($LASTEXITCODE -ne 0 -or ($fixtureResult -join "`n").Trim() -ne 'wolf-bundle-ok') {
+              throw "Extracted compiler fixture failed: exit=$LASTEXITCODE output=$fixtureResult"
+            }
+          } finally {
+            $env:PATH = $oldPath
+          }
+          "bundle smoke: passed ($($fixtureResult -join ' '))" | Add-Content compiler-bootstrap-provenance.txt
 
       - name: Upload compiler bootstrap provenance
         if: always()

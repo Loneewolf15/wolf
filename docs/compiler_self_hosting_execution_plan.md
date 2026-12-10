@@ -371,7 +371,7 @@ relocated install prefix. The bundle must include the compiler, runtime, and
 manifest, plus a plain-text inventory of external tools and system-library
 requirements. It is not a claim that these dependencies have been removed.
 
-## Next implementation gate: host-specific compiler bundle
+## Host-specific compiler bundle
 
 1. Have clean Linux and Windows self-host jobs package only the installed
    `relocated-prefix` produced by the passing relocation test.
@@ -382,10 +382,29 @@ requirements. It is not a claim that these dependencies have been removed.
    verification artifacts until extraction and a Go-blocked compile/run smoke
    test succeeds on each host.
 
-**Pass:** each hosted job creates one identifiable bundle for its host and the
-following gate extracts that exact archive and builds/runs a Wolf fixture with
-Go blocked. This still starts from a Go-built stage 0 in CI and still requires
-the host's LLVM tools, linker, and system libraries.
+**Status: complete.** GitHub Actions run
+[98](https://github.com/Loneewolf15/wolf/actions/runs/48485299379) passed all
+three jobs and created both host bundles:
+
+- [Linux x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48485299379/artifacts/16371947525), SHA-256 `fc1fe2a1a1b9af3151ec4921cda892f5da0000166f49525b22c990bfb71040b3`
+- [Windows x64 toolchain](https://github.com/Loneewolf15/wolf/actions/runs/48485299379/artifacts/16372028826), SHA-256 `edec55e54b28e00d1c10eb69611afcf106285dd330c7dc364fdc05eab9d409a2`
+
+These are CI verification artifacts, not release packages. They were produced
+from the passing relocation test and include a note about external build tools.
+
+## Next implementation gate: verify extracted compiler bundles
+
+1. Download the Linux and Windows artifacts from run 98 in their matching
+   hosted jobs, extract each into a fresh directory, and verify the archive
+   checksum before using it.
+2. Put a failing Go sentinel first on PATH; use only the extracted compiler and
+   its relative manifest/runtime paths to build a small Wolf fixture.
+3. Run the fixture and record output and hashes. Keep LLVM, native linker, and
+   system library prerequisites explicit for each host.
+
+**Pass:** each exact uploaded archive extracts cleanly and builds/runs the same
+fixture under its matching OS with Go blocked. This still does not eliminate
+the Go stage-0 used to create A in CI, or the external LLVM/linker dependencies.
 
 ## Execution order and stop rules
 
