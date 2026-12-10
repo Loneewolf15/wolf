@@ -438,19 +438,38 @@ class WolfNativeBuildDriver {
         var $li = 0
         while ($li < count($linkArgsTemplate)) {
             var $linkArg = $linkArgsTemplate[$li]
-            // Use the runtime string helpers here instead of dynamic string
-            // equality. A compiler rebuilt by Wolf can scan the manifest
-            // array correctly while its generated equality checks fail for
-            // these linker tokens.
-            if (intval(strlen($linkArg)) == 2 && wolf_str_starts_with($linkArg, "-o") && wolf_str_ends_with($linkArg, "-o")) {
+            // Use the runtime string helpers instead of dynamic equality:
+            // compiler B scans the array correctly but its generated equality
+            // checks fail for these linker tokens.
+            var $isOutputFlag = false
+            if (wolf_str_starts_with($linkArg, "-o")) {
+                if (wolf_str_ends_with($linkArg, "-o")) {
+                    $isOutputFlag = true
+                }
+            }
+            var $linkBase = wolf_file_basename($linkArg)
+            var $isMainObject = false
+            if (wolf_str_starts_with($linkBase, "main.o")) {
+                if (wolf_str_ends_with($linkBase, "main.o")) {
+                    $isMainObject = true
+                }
+            }
+            var $runtimeBase = wolf_file_basename($scriptRuntimeRef)
+            var $isRuntimeObject = false
+            if (wolf_str_starts_with($linkBase, $runtimeBase)) {
+                if (wolf_str_ends_with($linkBase, $runtimeBase)) {
+                    $isRuntimeObject = true
+                }
+            }
+            if ($isOutputFlag) {
                 Arrays::array_push($linkArgs, "-o")
                 Arrays::array_push($linkArgs, $candidatePath)
                 $outputReplaced = true
                 $li = intval($li) + 1
-            } else if (intval(strlen(wolf_file_basename($linkArg))) == 6 && wolf_str_ends_with(wolf_file_basename($linkArg), "main.o")) {
+            } else if ($isMainObject) {
                 Arrays::array_push($linkArgs, $objectPath)
                 $objectReplaced = true
-            } else if ((intval(strlen($linkArg)) == intval(strlen($scriptRuntimeRef)) && wolf_str_starts_with($linkArg, $scriptRuntimeRef) && wolf_str_ends_with($linkArg, $scriptRuntimeRef)) || (intval(strlen($linkArg)) == intval(strlen($scriptRuntime)) && wolf_str_starts_with($linkArg, $scriptRuntime) && wolf_str_ends_with($linkArg, $scriptRuntime))) {
+            } else if ($isRuntimeObject) {
                 Arrays::array_push($linkArgs, $selectedRuntime)
             } else {
                 Arrays::array_push($linkArgs, $linkArg)
