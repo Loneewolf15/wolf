@@ -327,3 +327,32 @@ jobs:
           path: wolf-toolchain-*
           if-no-files-found: error
           retention-days: 30
+
+  attest-compiler-bundles:
+    name: Attest compiler bundles
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [compiler-self-host]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download verified platform bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wolf-toolchain-*
+          path: seed-artifacts
+
+      - name: Require both platform bundles
+        shell: bash
+        run: |
+          test -f seed-artifacts/wolf-toolchain-ubuntu-24.04/wolf-toolchain-linux-x64.tar.gz
+          test -f seed-artifacts/wolf-toolchain-windows-2025/wolf-toolchain-windows-x64.zip
+
+      - name: Attest compiler bundle provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: seed-artifacts/**/wolf-toolchain-*

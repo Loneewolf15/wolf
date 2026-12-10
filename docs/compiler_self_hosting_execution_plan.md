@@ -453,8 +453,18 @@ confirmed the GNU linker inserts the current time into PE output by default;
 linking the same source twice produced different hashes, while
 `-Wl,--no-insert-timestamp` made them match. The Windows compiler link now adds
 that deterministic-link flag, and a focused unit test checks Windows-only
-insertion and avoids duplicates. The cross-platform bootstrap gate still has
-to pass after this fix before it is considered closed.
+insertion and avoids duplicates.
+
+**Gate result:** passed on both platforms in [CI run 48626783865](https://github.com/Loneewolf15/wolf/actions/runs/48626783865). That run tested the pull-request merge tree at `f2ab7179c22933d3ba31901d2d1e91778eaf91ae`, containing branch commit `13c2e5e97242c71de20015be791134fc6ff34847`.
+
+| Platform | B = C SHA-256 | Seed bundle SHA-256 | Go-blocked fixture |
+| --- | --- | --- | --- |
+| Linux x64 | `80a883e827adf2b1d800162214779f922f37a2148fd515084b1fa2c926d08552` | `07b4d10ac33d135bf3c5fe5672fa0cea933c52e50ba3d5d40242b098d139157d` | passed (`wolf-bundle-ok`) |
+| Windows x64 | `fe58265ddd4b8b44d16ad6dcc7162411d8e1152621f9b378e1db78220ce75f74` | `654167266a92a38c1dfea3e1e1886fc601d7aad79df91af21dcd54d78f7794c0` | passed (`wolf-bundle-ok`) |
+
+The output hashes are platform-specific, as expected; B and C match exactly
+within each platform. The packages remain verification artifacts, not public
+release bundles, and still need LLVM, a native linker, and system libraries.
 
 **Pass:** B and C are byte-identical on both hosts, and C still builds and runs
 the Go-blocked fixture.
@@ -478,6 +488,33 @@ remaining Go dependency is how the first seed A is created and verified.
 Wolf seed on Linux and Windows; the Go recovery path remains available only as
 a documented fallback.
 
+### Seed workflow implementation plan
+
+Use a two-run chain rather than treating the current run's Go-built compiler as
+an independent seed:
+
+1. On successful pushes to `main`, attest each platform bundle with GitHub's
+artifact-attestation service. Verify the signer workflow, source repository,
+and `refs/heads/main` before consuming a bundle.
+2. After a successful Wolf CI run on `main`, select the newest earlier
+successful run that has both platform bundles. Prefer a bundle produced by a
+prior Wolf-seed rebuild; use the Go-recovery bundle only to start the chain.
+3. Download the current run's bundle as the runtime/linker reference and the
+prior run's bundle as the compiler seed. Verify both attestations and their
+recorded archive hashes before extraction.
+4. With a Go sentinel first in `PATH`, use the prior Wolf compiler to build the
+current `src/compiler/main.wolf`, then have that output rebuild itself. Require
+the first output to match the current CI reference compiler byte-for-byte and
+the two Wolf-built generations to match each other. Build and run the fixture.
+5. Put the Wolf-built compiler into a candidate bundle with the current
+runtime/manifest, record source and toolchain hashes, and attest the candidate.
+Never publish it as a release until the candidate verifies on both hosts.
+
+The first eligible push may have no prior CI bundle. In that case, report that
+the Wolf-seed chain is initialized but do not call that run independent; the
+next successful push can use its verified bundle. Artifacts with expired or
+missing provenance must fail closed and require a new seed.
+
 ## Execution order and stop rules
 
 Work strictly in gate order. Gate 0 is first because the current worktree is
@@ -494,3 +531,4 @@ fold unrelated runtime/product work into the compiler-self-hosting change.
 - GitHub Docs, [OS matrix jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations): one workflow can run the same job independently across operating systems.
 - GitHub Docs, [secure use of Actions](https://docs.github.com/en/actions/reference/security/secure-use): immutable full commit SHAs are the strongest pin for workflow actions; existing repository action references should be audited when hardening CI.
 - Reproducible Builds, [timestamps and inputs](https://reproducible-builds.org/docs/timestamps/): record source and build environment rather than using timestamps as a proxy for inputs; avoid timestamps and paths that make outputs drift.
+- GitHub Docs, [artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations): bind generated artifacts to their workflow and source provenance, then verify the signer before use.
