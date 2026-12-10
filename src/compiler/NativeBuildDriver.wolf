@@ -371,7 +371,7 @@ class WolfNativeBuildDriver {
         var $outputFlagIndex = intval($linkIndexes[0])
         var $mainObjectIndex = intval($linkIndexes[1])
         var $runtimeObjectIndex = intval($linkIndexes[2])
-        if ($outputFlagIndex < 0 || $mainObjectIndex < 0 || $runtimeObjectIndex < 0 || $outputFlagIndex >= count($linkArgsTemplate) || $mainObjectIndex >= count($linkArgsTemplate) || $runtimeObjectIndex >= count($linkArgsTemplate)) {
+        if ($outputFlagIndex < 0 || $mainObjectIndex < 0 || $runtimeObjectIndex < 0 || $outputFlagIndex + 1 >= count($linkArgsTemplate) || $mainObjectIndex >= count($linkArgsTemplate) || $runtimeObjectIndex >= count($linkArgsTemplate)) {
             print("wolf build: bootstrap manifest has invalid linker replacement indexes")
             wolf_system_exit(1)
         }
@@ -440,32 +440,13 @@ class WolfNativeBuildDriver {
             $this->fail("native code generation failed (llc)", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
 
-        var $linkArgs = []
-        var $outputReplaced = false
-        var $objectReplaced = false
-        var $runtimeReplaced = false
-        var $li = 0
-        while ($li < count($linkArgsTemplate)) {
-            var $linkArg = $linkArgsTemplate[$li]
-            if ($li == $outputFlagIndex) {
-                Arrays::array_push($linkArgs, "-o")
-                Arrays::array_push($linkArgs, $candidatePath)
-                $outputReplaced = true
-                $li = intval($li) + 1
-            } else if ($li == $mainObjectIndex) {
-                Arrays::array_push($linkArgs, $objectPath)
-                $objectReplaced = true
-            } else if ($li == $runtimeObjectIndex) {
-                Arrays::array_push($linkArgs, $selectedRuntime)
-                $runtimeReplaced = true
-            } else {
-                Arrays::array_push($linkArgs, $linkArg)
-            }
-            $li = intval($li) + 1
-        }
-        if (!$outputReplaced || !$objectReplaced || !$runtimeReplaced) {
-            $this->fail("bootstrap link manifest replacement indexes do not match its linker arguments", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
-        }
+        // The manifest was decoded into a private array, so update its exact
+        // slots directly. This avoids dynamic string and index comparisons in
+        // the compiler being rebuilt.
+        var $linkArgs = $linkArgsTemplate
+        $linkArgs[$outputFlagIndex + 1] = $candidatePath
+        $linkArgs[$mainObjectIndex] = $objectPath
+        $linkArgs[$runtimeObjectIndex] = $selectedRuntime
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
             $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
