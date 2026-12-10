@@ -21,7 +21,8 @@ type selfHostToolchainManifest struct {
 	RuntimeCGI    string   `json:"runtime_cgi_object,omitempty"`
 	Linker        string   `json:"linker"`
 	LinkArgs      []string `json:"link_args"`
-	LinkIndexes   []int    `json:"link_indexes"`
+	LinkPrefix    []string `json:"link_prefix"`
+	LinkSuffix    []string `json:"link_suffix"`
 }
 
 func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtimeAPI, runtimeCGI, linker string, linkArgs []string) error {
@@ -53,6 +54,10 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		return fmt.Errorf("resolve self-host output directory: %w", err)
 	}
 
+	linkPrefix, linkSuffix, err := selfHostLinkSegments(runtimeObject, linkArgs)
+	if err != nil {
+		return err
+	}
 	manifest := selfHostToolchainManifest{
 		Version:       1,
 		OS:            runtime.GOOS,
@@ -63,10 +68,8 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		RuntimeCGI:    runtimeCGI,
 		Linker:        linker,
 		LinkArgs:      append([]string(nil), linkArgs...),
-		LinkIndexes:   selfHostLinkIndexes(runtimeObject, linkArgs),
-	}
-	if len(manifest.LinkIndexes) != 3 || manifest.LinkIndexes[0] < 0 || manifest.LinkIndexes[1] < 0 || manifest.LinkIndexes[2] < 0 {
-		return fmt.Errorf("self-host linker arguments must contain -o, main.o, and the runtime object")
+		LinkPrefix:    linkPrefix,
+		LinkSuffix:    linkSuffix,
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -86,21 +89,24 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 	return nil
 }
 
-// selfHostLinkIndexes records the positions that the Wolf-native linker driver
-// must replace. The bootstrap compiler's generated dynamic string equality
-// has not been reliable across A→B rebuilds, so these structural positions
-// avoid rediscovering known arguments from their string values at each stage.
-func selfHostLinkIndexes(runtimeObject string, linkArgs []string) []int {
+// selfHostLinkSegments stores the stable linker flags around the three paths
+// that must vary for each Wolf build. The Wolf-native driver can then assemble
+// a fresh argument array without comparing or mutating dynamic string entries.
+func selfHostLinkSegments(runtimeObject string, linkArgs []string) ([]string, []string, error) {
 	outputFlagIndex, objectIndex, runtimeIndex := -1, -1, -1
 	for i, arg := range linkArgs {
-		switch {
-		case arg == "-o" && i+1 < len(linkArgs):
+		if arg == "-o" && i+1 < len(linkArgs) {
 			outputFlagIndex = i
-		case filepath.Base(arg) == "main.o":
+		}
+		if filepath.Base(arg) == "main.o" {
 			objectIndex = i
-		case filepath.Base(arg) == filepath.Base(runtimeObject):
+		}
+		if filepath.Base(arg) == filepath.Base(runtimeObject) {
 			runtimeIndex = i
 		}
 	}
-	return []int{outputFlagIndex, objectIndex, runtimeIndex}
+	if outputFlagIndex < 0 || objectIndex != outputFlagIndex+2 || runtimeIndex != objectIndex+1 {
+		return nil, nil, fmt.Errorf("self-host linker arguments must contain contiguous -o, output, main.o, and runtime object entries")
+	}
+	return append([]string{}, linkArgs[:outputFlagIndex]...), append([]string{}, linkArgs[runtimeIndex+1:]...), nil
 }

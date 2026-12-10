@@ -358,21 +358,15 @@ class WolfNativeBuildDriver {
         }
         var $linker = $manifest["linker"]
         var $linkArgsTemplate = $manifest["link_args"]
-        var $linkIndexes = $manifest["link_indexes"]
+        var $linkPrefix = $manifest["link_prefix"]
+        var $linkSuffix = $manifest["link_suffix"]
         var $scriptRuntimeRef = $manifest["runtime_object"]
         var $scriptRuntime = $this->resolveManifestPath($manifestPath, $scriptRuntimeRef)
         var $selectedRuntime = $scriptRuntime
         if ($targetMode == "api") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_api_object"]) }
         if ($targetMode == "cgi") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_cgi_object"]) }
-        if ($linker == nil || count($linkArgsTemplate) == 0 || count($linkIndexes) != 3) {
-            print("wolf build: bootstrap manifest is missing linker settings or replacement indexes; rebuild the toolchain manifest")
-            wolf_system_exit(1)
-        }
-        var $outputFlagIndex = intval($linkIndexes[0])
-        var $mainObjectIndex = intval($linkIndexes[1])
-        var $runtimeObjectIndex = intval($linkIndexes[2])
-        if ($outputFlagIndex < 0 || $mainObjectIndex < 0 || $runtimeObjectIndex < 0 || $outputFlagIndex + 1 >= count($linkArgsTemplate) || $mainObjectIndex >= count($linkArgsTemplate) || $runtimeObjectIndex >= count($linkArgsTemplate)) {
-            print("wolf build: bootstrap manifest has invalid linker replacement indexes")
+        if ($linker == nil || count($linkArgsTemplate) == 0 || $linkPrefix == nil || $linkSuffix == nil) {
+            print("wolf build: bootstrap manifest is missing linker settings or argument segments; rebuild the toolchain manifest")
             wolf_system_exit(1)
         }
         if ($selectedRuntime == nil || $selectedRuntime == "" || !wolf_file_exists($selectedRuntime)) {
@@ -440,13 +434,24 @@ class WolfNativeBuildDriver {
             $this->fail("native code generation failed (llc)", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
 
-        // The manifest was decoded into a private array, so update its exact
-        // slots directly. This avoids dynamic string and index comparisons in
-        // the compiler being rebuilt.
-        var $linkArgs = $linkArgsTemplate
-        $linkArgs[$outputFlagIndex + 1] = $candidatePath
-        $linkArgs[$mainObjectIndex] = $objectPath
-        $linkArgs[$runtimeObjectIndex] = $selectedRuntime
+        // Keep variable paths out of the manifest's dynamic string entries.
+        // The bootstrap writes the stable prefix and suffix so a rebuilt Wolf
+        // compiler can assemble arguments without string matching or mutation.
+        var $linkArgs = []
+        var $li = 0
+        while ($li < count($linkPrefix)) {
+            Arrays::array_push($linkArgs, $linkPrefix[$li])
+            $li = intval($li) + 1
+        }
+        Arrays::array_push($linkArgs, "-o")
+        Arrays::array_push($linkArgs, $candidatePath)
+        Arrays::array_push($linkArgs, $objectPath)
+        Arrays::array_push($linkArgs, $selectedRuntime)
+        $li = 0
+        while ($li < count($linkSuffix)) {
+            Arrays::array_push($linkArgs, $linkSuffix[$li])
+            $li = intval($li) + 1
+        }
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
             $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }

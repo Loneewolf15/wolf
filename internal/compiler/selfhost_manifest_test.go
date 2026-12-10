@@ -22,7 +22,7 @@ func TestWriteSelfHostToolchainManifestIncludesOptionalRuntimeVariants(t *testin
 		}
 	}
 
-	linkArgs := []string{"-o", filepath.Join(root, "wolf.exe"), filepath.Join(root, "main.o"), filepath.Join(root, "runtime-script.o")}
+	linkArgs := []string{"-o", filepath.Join(root, "wolf.exe"), filepath.Join(root, "main.o"), filepath.Join(root, "runtime-script.o"), "-g"}
 	if err := writeSelfHostToolchainManifest(root, paths[0], paths[1], paths[2], paths[3], "cc", linkArgs); err != nil {
 		t.Fatalf("write toolchain manifest: %v", err)
 	}
@@ -60,7 +60,10 @@ func TestWriteSelfHostToolchainManifestIncludesOptionalRuntimeVariants(t *testin
 	if !reflect.DeepEqual(manifest.LinkArgs, linkArgs) {
 		t.Errorf("link_args = %#v, want %#v", manifest.LinkArgs, linkArgs)
 	}
-	if want := []int{0, 2, 3}; !reflect.DeepEqual(manifest.LinkIndexes, want) {
-		t.Errorf("link_indexes = %#v, want %#v", manifest.LinkIndexes, want)
+	if len(manifest.LinkPrefix) != 0 {
+		t.Errorf("link_prefix = %#v, want empty prefix", manifest.LinkPrefix)
+	}
+	if want := []string{"-g"}; !reflect.DeepEqual(manifest.LinkSuffix, want) {
+		t.Errorf("link_suffix = %#v, want %#v", manifest.LinkSuffix, want)
 	}
 }
