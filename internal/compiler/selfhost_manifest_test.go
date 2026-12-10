@@ -67,3 +67,18 @@ func TestWriteSelfHostToolchainManifestIncludesOptionalRuntimeVariants(t *testin
 		t.Errorf("link_suffix = %#v, want %#v", manifest.LinkSuffix, want)
 	}
 }
+
+func TestReproducibleWindowsLinkArgs(t *testing.T) {
+	base := []string{"-o", "app.exe", "main.o"}
+	got := reproducibleWindowsLinkArgs("windows", append([]string(nil), base...))
+	want := []string{"-o", "app.exe", "main.o", "-Wl,--no-insert-timestamp"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Windows linker args = %#v, want %#v", got, want)
+	}
+	if got := reproducibleWindowsLinkArgs("linux", append([]string(nil), base...)); !reflect.DeepEqual(got, base) {
+		t.Fatalf("Linux linker args changed: %#v", got)
+	}
+	if got := reproducibleWindowsLinkArgs("windows", append([]string(nil), want...)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("existing Windows timestamp flag was duplicated: %#v", got)
+	}
+}

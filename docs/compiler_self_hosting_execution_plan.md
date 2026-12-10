@@ -447,6 +447,15 @@ converged to identical bits. The next check compares B and C directly.
 4. If they differ, compare the compiler-generated LLVM, linker arguments, and
    build inputs before accepting the gate; do not mask the mismatch.
 
+The first Windows run exposed a real platform difference: B and C emitted
+identical LLVM, but their PE executable hashes differed. A local MinGW probe
+confirmed the GNU linker inserts the current time into PE output by default;
+linking the same source twice produced different hashes, while
+`-Wl,--no-insert-timestamp` made them match. The Windows compiler link now adds
+that deterministic-link flag, and a focused unit test checks Windows-only
+insertion and avoids duplicates. The cross-platform bootstrap gate still has
+to pass after this fix before it is considered closed.
+
 **Pass:** B and C are byte-identical on both hosts, and C still builds and runs
 the Go-blocked fixture.
 

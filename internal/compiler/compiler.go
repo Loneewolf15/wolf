@@ -813,6 +813,7 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 		(c.Config == nil || !c.Config.Target.Freestanding) {
 		linkArgs = append(linkArgs, "-lregex")
 	}
+	linkArgs = reproducibleWindowsLinkArgs(runtime.GOOS, linkArgs)
 
 	linkCmd := exec.Command(cc, linkArgs...)
 	fmt.Printf("wolf: linker command: %v\n", linkCmd.Args)
@@ -1044,6 +1045,23 @@ func findCC() string {
 		}
 	}
 	return "cc"
+}
+
+// reproducibleWindowsLinkArgs disables the PE timestamp emitted by MinGW's
+// GNU linker. Without it, two compiler generations can emit identical LLVM
+// and object code but produce different executable hashes solely because
+// they were linked at different times.
+func reproducibleWindowsLinkArgs(goos string, args []string) []string {
+	if goos != "windows" {
+		return args
+	}
+	const flag = "-Wl,--no-insert-timestamp"
+	for _, arg := range args {
+		if arg == flag {
+			return args
+		}
+	}
+	return append(args, flag)
 }
 
 func hasLLC() bool {
