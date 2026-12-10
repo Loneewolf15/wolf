@@ -21,6 +21,7 @@ type selfHostToolchainManifest struct {
 	RuntimeCGI    string   `json:"runtime_cgi_object,omitempty"`
 	Linker        string   `json:"linker"`
 	LinkArgs      []string `json:"link_args"`
+	LinkIndexes   []int    `json:"link_indexes"`
 }
 
 func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtimeAPI, runtimeCGI, linker string, linkArgs []string) error {
@@ -62,6 +63,10 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		RuntimeCGI:    runtimeCGI,
 		Linker:        linker,
 		LinkArgs:      append([]string(nil), linkArgs...),
+		LinkIndexes:   selfHostLinkIndexes(runtimeObject, linkArgs),
+	}
+	if len(manifest.LinkIndexes) != 3 || manifest.LinkIndexes[0] < 0 || manifest.LinkIndexes[1] < 0 || manifest.LinkIndexes[2] < 0 {
+		return fmt.Errorf("self-host linker arguments must contain -o, main.o, and the runtime object")
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -79,4 +84,23 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		return fmt.Errorf("install self-host toolchain manifest: %w", err)
 	}
 	return nil
+}
+
+// selfHostLinkIndexes records the positions that the Wolf-native linker driver
+// must replace. The bootstrap compiler's generated dynamic string equality
+// has not been reliable across A→B rebuilds, so these structural positions
+// avoid rediscovering known arguments from their string values at each stage.
+func selfHostLinkIndexes(runtimeObject string, linkArgs []string) []int {
+	outputFlagIndex, objectIndex, runtimeIndex := -1, -1, -1
+	for i, arg := range linkArgs {
+		switch {
+		case arg == "-o" && i+1 < len(linkArgs):
+			outputFlagIndex = i
+		case filepath.Base(arg) == "main.o":
+			objectIndex = i
+		case filepath.Base(arg) == filepath.Base(runtimeObject):
+			runtimeIndex = i
+		}
+	}
+	return []int{outputFlagIndex, objectIndex, runtimeIndex}
 }

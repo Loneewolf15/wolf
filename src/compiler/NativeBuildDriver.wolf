@@ -358,13 +358,21 @@ class WolfNativeBuildDriver {
         }
         var $linker = $manifest["linker"]
         var $linkArgsTemplate = $manifest["link_args"]
+        var $linkIndexes = $manifest["link_indexes"]
         var $scriptRuntimeRef = $manifest["runtime_object"]
         var $scriptRuntime = $this->resolveManifestPath($manifestPath, $scriptRuntimeRef)
         var $selectedRuntime = $scriptRuntime
         if ($targetMode == "api") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_api_object"]) }
         if ($targetMode == "cgi") { $selectedRuntime = $this->resolveManifestPath($manifestPath, $manifest["runtime_cgi_object"]) }
-        if ($linker == nil || count($linkArgsTemplate) == 0) {
-            print("wolf build: bootstrap manifest is missing linker settings")
+        if ($linker == nil || count($linkArgsTemplate) == 0 || count($linkIndexes) != 3) {
+            print("wolf build: bootstrap manifest is missing linker settings or replacement indexes; rebuild the toolchain manifest")
+            wolf_system_exit(1)
+        }
+        var $outputFlagIndex = intval($linkIndexes[0])
+        var $mainObjectIndex = intval($linkIndexes[1])
+        var $runtimeObjectIndex = intval($linkIndexes[2])
+        if ($outputFlagIndex < 0 || $mainObjectIndex < 0 || $runtimeObjectIndex < 0 || $outputFlagIndex >= count($linkArgsTemplate) || $mainObjectIndex >= count($linkArgsTemplate) || $runtimeObjectIndex >= count($linkArgsTemplate)) {
+            print("wolf build: bootstrap manifest has invalid linker replacement indexes")
             wolf_system_exit(1)
         }
         if ($selectedRuntime == nil || $selectedRuntime == "" || !wolf_file_exists($selectedRuntime)) {
@@ -435,50 +443,28 @@ class WolfNativeBuildDriver {
         var $linkArgs = []
         var $outputReplaced = false
         var $objectReplaced = false
+        var $runtimeReplaced = false
         var $li = 0
         while ($li < count($linkArgsTemplate)) {
             var $linkArg = $linkArgsTemplate[$li]
-            // Use the runtime string helpers instead of dynamic equality:
-            // compiler B scans the array correctly but its generated equality
-            // checks fail for these linker tokens.
-            var $isOutputFlag = false
-            if (wolf_str_starts_with($linkArg, "-o")) {
-                if (wolf_str_ends_with($linkArg, "-o")) {
-                    $isOutputFlag = true
-                }
-            }
-            var $linkBase = wolf_file_basename($linkArg)
-            var $isMainObject = false
-            if (wolf_str_starts_with($linkBase, "main.o")) {
-                if (wolf_str_ends_with($linkBase, "main.o")) {
-                    $isMainObject = true
-                }
-            }
-            var $runtimeBase = wolf_file_basename($scriptRuntimeRef)
-            var $isRuntimeObject = false
-            if (wolf_str_starts_with($linkBase, $runtimeBase)) {
-                if (wolf_str_ends_with($linkBase, $runtimeBase)) {
-                    $isRuntimeObject = true
-                }
-            }
-            if ($isOutputFlag) {
+            if ($li == $outputFlagIndex) {
                 Arrays::array_push($linkArgs, "-o")
                 Arrays::array_push($linkArgs, $candidatePath)
                 $outputReplaced = true
                 $li = intval($li) + 1
-            } else if ($isMainObject) {
+            } else if ($li == $mainObjectIndex) {
                 Arrays::array_push($linkArgs, $objectPath)
                 $objectReplaced = true
-            } else if ($isRuntimeObject) {
+            } else if ($li == $runtimeObjectIndex) {
                 Arrays::array_push($linkArgs, $selectedRuntime)
+                $runtimeReplaced = true
             } else {
                 Arrays::array_push($linkArgs, $linkArg)
             }
             $li = intval($li) + 1
         }
-        if (!$outputReplaced || !$objectReplaced) {
-            var $linkTemplateDebug = wolf_json_encode($linkArgsTemplate)
-            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments (output=" .. $outputReplaced .. ", object=" .. $objectReplaced .. ", template=" .. $linkTemplateDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+        if (!$outputReplaced || !$objectReplaced || !$runtimeReplaced) {
+            $this->fail("bootstrap link manifest replacement indexes do not match its linker arguments", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
             $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
