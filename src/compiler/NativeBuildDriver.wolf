@@ -438,15 +438,19 @@ class WolfNativeBuildDriver {
         var $li = 0
         while ($li < count($linkArgsTemplate)) {
             var $linkArg = $linkArgsTemplate[$li]
-            if ($linkArg == "-o") {
+            // Use the runtime string helpers here instead of dynamic string
+            // equality. A compiler rebuilt by Wolf can scan the manifest
+            // array correctly while its generated equality checks fail for
+            // these linker tokens.
+            if (intval(strlen($linkArg)) == 2 && wolf_str_starts_with($linkArg, "-o") && wolf_str_ends_with($linkArg, "-o")) {
                 Arrays::array_push($linkArgs, "-o")
                 Arrays::array_push($linkArgs, $candidatePath)
                 $outputReplaced = true
                 $li = intval($li) + 1
-            } else if (wolf_file_basename($linkArg) == "main.o") {
+            } else if (intval(strlen(wolf_file_basename($linkArg))) == 6 && wolf_str_ends_with(wolf_file_basename($linkArg), "main.o")) {
                 Arrays::array_push($linkArgs, $objectPath)
                 $objectReplaced = true
-            } else if ($linkArg == $scriptRuntimeRef || $linkArg == $scriptRuntime) {
+            } else if ((intval(strlen($linkArg)) == intval(strlen($scriptRuntimeRef)) && wolf_str_starts_with($linkArg, $scriptRuntimeRef) && wolf_str_ends_with($linkArg, $scriptRuntimeRef)) || (intval(strlen($linkArg)) == intval(strlen($scriptRuntime)) && wolf_str_starts_with($linkArg, $scriptRuntime) && wolf_str_ends_with($linkArg, $scriptRuntime))) {
                 Arrays::array_push($linkArgs, $selectedRuntime)
             } else {
                 Arrays::array_push($linkArgs, $linkArg)
@@ -455,7 +459,7 @@ class WolfNativeBuildDriver {
         }
         if (!$outputReplaced || !$objectReplaced) {
             var $linkTemplateDebug = wolf_json_encode($linkArgsTemplate)
-            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments (output=" .. $outputReplaced .. ", object=" .. $objectReplaced .. ", scanned=" .. $li .. ", count=" .. count($linkArgsTemplate) .. ", template=" .. $linkTemplateDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
+            $this->fail("bootstrap link manifest lacks replaceable -o and main.o arguments (output=" .. $outputReplaced .. ", object=" .. $objectReplaced .. ", template=" .. $linkTemplateDebug .. ")", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
         }
         if (intval(wolf_process_run($linker, $linkArgs)) != 0) {
             $this->fail("native linker failed", $tempDir, $llvmPath, $bitcodePath, $objectPath, $candidatePath)
