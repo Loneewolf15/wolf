@@ -532,11 +532,19 @@ match the current CI reference hash, builds and runs a fixture, then packages
 C with the current runtime manifest as the next Wolf seed. The output bundle
 and provenance are uploaded and attested for the next successful main run.
 
-This workflow has not yet executed: its first trigger requires a successful
-push to `main`, while the current code is still on a draft pull request. Pull
-request CI validates the workflow syntax and existing compiler tests, but it
-cannot honestly close the independent-seed gate. The first run initializes the
-chain; the following successful main push is the first independent-seed proof.
+The first main-branch run completed successfully:
+[Wolf Seed Rebuild run 48939877122](https://github.com/Loneewolf15/wolf/actions/runs/48939877122).
+It initialized the chain from the attested Go-recovery bundles, then blocked
+Go while rebuilding B and C with Wolf on both platforms. On each platform,
+B and C were byte-identical, B matched that platform's current CI compiler,
+and the compiled `wolf-seed-ok` fixture ran successfully. Both candidate
+bundles and provenance files were attested for the next run.
+
+This is a successful Go-blocked compiler rebuild, but its starting compiler
+was still produced by the Go recovery path. The independent-seed gate remains
+open until a later successful `main` run consumes one of these Wolf-produced
+bundles as its starting seed and again passes the same checks on Linux and
+Windows. Do not label chain initialization as full Go independence.
 
 ## Execution order and stop rules
 
