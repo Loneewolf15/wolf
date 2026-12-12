@@ -554,6 +554,24 @@ runtime/compiler services in Wolf, or remove LLVM, native linker, and system
 library prerequisites. A packaged release with installation, upgrade,
 recovery, and end-user verification is still a separate gate.
 
+## Next gate: promote verified Wolf seeds as a draft release
+
+The seed workflow currently produces short-lived CI artifacts. A manual
+`Draft Wolf Compiler Seed Release` workflow now stages those artifacts for
+review as a GitHub draft release. It accepts only a successful main-branch
+Wolf Seed Rebuild run, verifies both platform attestations, and checks that
+both provenance files identify the selected source revision, an independent
+prior-Wolf seed, matching B/C hashes, passing Go-blocked fixtures, and archive
+hashes that match the recorded values. It includes a checksum file and states
+the remaining LLVM, linker, and system-library prerequisites.
+
+The workflow creates a **draft** only. A human must review and publish it.
+This gate is complete only after the draft has been built from a passing
+independent seed run and the release assets have been downloaded, their hashes
+and attestations verified, and both bundles have passed the documented
+Go-blocked A/B/C smoke on clean Linux and Windows hosts. This does not retire
+Go from the recovery toolchain or remove LLVM or the C runtime.
+
 ## Execution order and stop rules
 
 Work strictly in gate order. Gate 0 is first because the current worktree is

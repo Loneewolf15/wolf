@@ -1,0 +1,115 @@
+name: Draft Wolf Compiler Seed Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      seed_run_id:
+        description: Successful Wolf Seed Rebuild run ID to promote
+        required: true
+        type: string
+      release_tag:
+        description: Draft release tag, for example wolf-seed-v0.1.0
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+  attestations: read
+
+concurrency:
+  group: wolf-seed-release-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate selected seed run and release tag
+        id: seed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_RUN_ID: ${{ inputs.seed_run_id }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          if ! [[ "$SEED_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "seed_run_id must contain only digits" >&2
+            exit 1
+          fi
+          if ! [[ "$RELEASE_TAG" =~ ^wolf-seed-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]]; then
+            echo "release_tag must look like wolf-seed-v1.2.3 or wolf-seed-v1.2.3-rc.1" >&2
+            exit 1
+          fi
+          gh run view "$SEED_RUN_ID" --repo Loneewolf15/wolf \
+            --json workflowName,status,conclusion,headBranch,headSha > seed-run.json
+          python - <<'PY'
+          import json, os, sys
+          run = json.load(open('seed-run.json', encoding='utf-8'))
+          expected = {
+              'workflowName': 'Wolf Seed Rebuild',
+              'status': 'completed',
+              'conclusion': 'success',
+              'headBranch': 'main',
+          }
+          mismatches = [f'{key}={run.get(key)!r} (expected {value!r})' for key, value in expected.items() if run.get(key) != value]
+          if mismatches:
+              sys.exit('Selected run is not a successful main Wolf Seed Rebuild: ' + ', '.join(mismatches))
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f"source_sha={run['headSha']}\n")
+          PY
+
+      - name: Download both platform seed bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_RUN_ID: ${{ inputs.seed_run_id }}
+        shell: bash
+        run: |
+          mkdir -p artifacts/linux artifacts/windows
+          gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
+            --name wolf-seed-ubuntu-24.04 --dir artifacts/linux
+          gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
+            --name wolf-seed-windows-2025 --dir artifacts/windows
+
+      - name: Verify attestations and validate seed provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_RUN_ID: ${{ inputs.seed_run_id }}
+          SOURCE_SHA: ${{ steps.seed.outputs.source_sha }}
+        shell: bash
+        run: |
+          for path in \
+            artifacts/linux/wolf-seed-linux-x64.tar.gz \
+            artifacts/linux/wolf-seed-provenance.txt \
+            artifacts/windows/wolf-seed-windows-x64.zip \
+            artifacts/windows/wolf-seed-provenance.txt; do
+            gh attestation verify "$path" --repo Loneewolf15/wolf \
+              --signer-workflow Loneewolf15/wolf/.github/workflows/wolf-seed.yml \
+              --source-ref refs/heads/main
+          done
+          python scripts/promote_wolf_seed_release.py \
+            --artifacts artifacts --output release-assets \
+            --run-id "$SEED_RUN_ID" --source-sha "$SOURCE_SHA"
+
+      - name: Create draft release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SOURCE_SHA: ${{ steps.seed.outputs.source_sha }}
+        shell: bash
+        run: |
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --repo Loneewolf15/wolf \
+            --target "$SOURCE_SHA" \
+            --title "$RELEASE_TAG" \
+            --notes-file release-assets/RELEASE-NOTES.md \
+            --draft
