@@ -515,6 +515,29 @@ the Wolf-seed chain is initialized but do not call that run independent; the
 next successful push can use its verified bundle. Artifacts with expired or
 missing provenance must fail closed and require a new seed.
 
+### Implemented seed rebuild automation
+
+The `Wolf Seed Rebuild` workflow runs only after a successful `Wolf CI` push to
+`main`. It verifies the current bundle and its bootstrap provenance, then
+looks for the newest successful earlier Wolf-seed run whose source commit is
+an ancestor of the current revision. Both the prior Wolf-built seed and the
+current Go-recovery reference must carry valid GitHub attestations for the
+expected workflow and `refs/heads/main`.
+
+If no prior Wolf-seed artifact exists, the workflow uses the attested current
+Go-recovery bundle solely to initialize the chain and labels the result that
+way. It does not report that run as independent. For each platform it blocks
+Go, rebuilds the compiler twice with Wolf, requires B and C to match and B to
+match the current CI reference hash, builds and runs a fixture, then packages
+C with the current runtime manifest as the next Wolf seed. The output bundle
+and provenance are uploaded and attested for the next successful main run.
+
+This workflow has not yet executed: its first trigger requires a successful
+push to `main`, while the current code is still on a draft pull request. Pull
+request CI validates the workflow syntax and existing compiler tests, but it
+cannot honestly close the independent-seed gate. The first run initializes the
+chain; the following successful main push is the first independent-seed proof.
+
 ## Execution order and stop rules
 
 Work strictly in gate order. Gate 0 is first because the current worktree is

@@ -35,6 +35,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test compiler seed verification helpers
+        run: python -m unittest discover -s scripts -p test_verify_wolf_seed.py -v
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -346,6 +349,12 @@ jobs:
           pattern: wolf-toolchain-*
           path: seed-artifacts
 
+      - name: Download bootstrap provenance
+        uses: actions/download-artifact@v4
+        with:
+          pattern: compiler-self-host-*
+          path: seed-provenance
+
       - name: Require both platform bundles
         shell: bash
         run: |
@@ -356,3 +365,8 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: seed-artifacts/**/wolf-toolchain-*
+
+      - name: Attest compiler bootstrap provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: seed-provenance/**/compiler-bootstrap-provenance.txt
