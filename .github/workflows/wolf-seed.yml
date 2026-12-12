@@ -45,7 +45,10 @@ jobs:
         id: msys2
         with:
           msystem: UCRT64
-          update: true
+          # The fresh installer contains a coherent toolchain snapshot. Avoid
+          # upgrading the entire rolling MSYS2 distribution on every CI run;
+          # transient mirror failures there block otherwise valid builds.
+          update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-llvm
