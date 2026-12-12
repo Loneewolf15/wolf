@@ -566,11 +566,14 @@ hashes that match the recorded values. It includes a checksum file and states
 the remaining LLVM, linker, and system-library prerequisites.
 
 The workflow creates a **draft** only. A human must review and publish it.
-This gate is complete only after the draft has been built from a passing
-independent seed run and the release assets have been downloaded, their hashes
-and attestations verified, and both bundles have passed the documented
-Go-blocked A/B/C smoke on clean Linux and Windows hosts. This does not retire
-Go from the recovery toolchain or remove LLVM or the C runtime.
+Before creating the draft, the workflow now downloads the exact candidate
+assets into clean Linux and Windows jobs, rechecks their attestations and
+checksums, and uses each extracted seed to rebuild A-to-B-to-C with Go blocked.
+The final Wolf-built compiler must match the installed seed, and it must build
+and run a fixture. The draft is created only after both host jobs pass. This
+gate is complete only after an eligible independent seed run exercises this
+workflow successfully and the resulting draft is reviewed. This does not
+retire Go from the recovery toolchain or remove LLVM or the C runtime.
 
 ## Execution order and stop rules
 

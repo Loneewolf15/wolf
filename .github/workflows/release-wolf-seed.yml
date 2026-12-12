@@ -14,7 +14,7 @@ on:
 
 permissions:
   actions: read
-  contents: write
+  contents: read
   attestations: read
 
 concurrency:
@@ -22,9 +22,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare-draft:
+  prepare-candidate:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    outputs:
+      source_sha: ${{ steps.seed.outputs.source_sha }}
+      release_tag: ${{ inputs.release_tag }}
+      seed_run_id: ${{ inputs.seed_run_id }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -80,7 +88,7 @@ jobs:
           gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
             --name wolf-seed-windows-2025 --dir artifacts/windows
 
-      - name: Verify attestations and validate seed provenance
+      - name: Verify seed attestations and provenance
         env:
           GH_TOKEN: ${{ github.token }}
           SEED_RUN_ID: ${{ inputs.seed_run_id }}
@@ -100,11 +108,116 @@ jobs:
             --artifacts artifacts --output release-assets \
             --run-id "$SEED_RUN_ID" --source-sha "$SOURCE_SHA"
 
+      - name: Upload release candidate assets for smoke tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolf-seed-release-candidate
+          path: release-assets
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke-candidate:
+    needs: prepare-candidate
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux
+            archive: wolf-seed-linux-x64.tar.gz
+            provenance: wolf-seed-linux-provenance.txt
+          - os: windows-2025
+            platform: windows
+            archive: wolf-seed-windows-x64.zip
+            provenance: wolf-seed-windows-provenance.txt
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-candidate.outputs.source_sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download exact candidate assets
+        uses: actions/download-artifact@v4
+        with:
+          name: wolf-seed-release-candidate
+          path: release-assets
+
+      - name: Verify candidate attestations on Linux
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ matrix.archive }}
+          PROVENANCE: ${{ matrix.provenance }}
+        shell: bash
+        run: |
+          for path in "release-assets/$ARCHIVE" "release-assets/$PROVENANCE"; do
+            gh attestation verify "$path" --repo Loneewolf15/wolf \
+              --signer-workflow Loneewolf15/wolf/.github/workflows/wolf-seed.yml \
+              --source-ref refs/heads/main
+          done
+
+      - name: Verify candidate attestations on Windows
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE: ${{ matrix.archive }}
+          PROVENANCE: ${{ matrix.provenance }}
+        shell: pwsh
+        run: |
+          foreach ($path in @("release-assets/$env:ARCHIVE", "release-assets/$env:PROVENANCE")) {
+            gh attestation verify $path --repo Loneewolf15/wolf `
+              --signer-workflow Loneewolf15/wolf/.github/workflows/wolf-seed.yml `
+              --source-ref refs/heads/main
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Rebuild and run downloaded seed on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source_sha }}
+        run: |
+          python scripts/smoke_wolf_seed_bundle.py \
+            --release-assets release-assets --platform linux \
+            --source-sha "$SOURCE_SHA" --workdir "$RUNNER_TEMP/wolf-seed-release-smoke"
+
+      - name: Rebuild and run downloaded seed on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source_sha }}
+        run: |
+          python scripts/smoke_wolf_seed_bundle.py `
+            --release-assets release-assets --platform windows `
+            --source-sha $env:SOURCE_SHA --workdir "$env:RUNNER_TEMP\wolf-seed-release-smoke"
+
+  create-draft:
+    needs: [prepare-candidate, smoke-candidate]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download fully verified release candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: wolf-seed-release-candidate
+          path: release-assets
+
       - name: Create draft release for review
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          SOURCE_SHA: ${{ steps.seed.outputs.source_sha }}
+          RELEASE_TAG: ${{ needs.prepare-candidate.outputs.release_tag }}
+          SOURCE_SHA: ${{ needs.prepare-candidate.outputs.source_sha }}
         shell: bash
         run: |
           gh release create "$RELEASE_TAG" release-assets/* \
