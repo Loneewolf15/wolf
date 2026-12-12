@@ -4,11 +4,49 @@
 class LLVMEmitter {
     public $module = nil
     public $stringConsts = []
+    public $stringLabels = {}
     public $strCounter = 0
+    public $emittedTypes = {}
+    public $target = "script"
 
     public func __construct($module) {
         $this->module = $module
         $this->stringConsts = []
+        $this->stringLabels = {}
+        $this->emittedTypes = {}
+    }
+
+    // Values reaching this emitter have already had Wolf escapes decoded.
+    // Encode them as LLVM byte escapes so globals remain valid for quotes,
+    // control characters, and backslashes.
+    public func escapeLLVMString($quotedValue) {
+        var $length = intval(Strings::Length($quotedValue))
+        var $escaped = ""
+        var $i = 1
+        while ($i < intval($length) - 1) {
+            var $code = Strings::CharCodeAt($quotedValue, $i)
+            if ($code == 92) {
+                $escaped = $escaped .. "\\5C"
+            } else if ($code == 34) {
+                $escaped = $escaped .. "\\22"
+            } else if ($code == 10) {
+                $escaped = $escaped .. "\\0A"
+            } else if ($code == 13) {
+                $escaped = $escaped .. "\\0D"
+            } else if ($code == 9) {
+                $escaped = $escaped .. "\\09"
+            } else if ($code == 0) {
+                $escaped = $escaped .. "\\00"
+            } else {
+                $escaped = $escaped .. Strings::SubString($quotedValue, $i, intval($i) + 1)
+            }
+            $i = intval($i) + 1
+        }
+        return $escaped
+    }
+
+    public func llvmStringByteLength($quotedValue) {
+        return intval(Strings::Length($quotedValue)) - 1
     }
 
     public func emit() {
@@ -16,15 +54,43 @@ class LLVMEmitter {
         $out = $out .. "source_filename = \"" .. $this->module->name .. "\"\n"
         $out = $out .. "target datalayout = \"e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-f80:128-n8:16:32:64-S128\"\n\n"
 
-        var $funcsOut = ""
+        // Collect complete function chunks and join once. Repeatedly appending
+        // each generated function recopies all earlier LLVM and becomes
+        // quadratic for a compiler-sized module.
+        var $funcChunks = []
         var $i = 0
         while ($i < count($this->module->functions)) {
-            $funcsOut = $funcsOut .. $this->emitFunction($this->module->functions[$i])
+            Arrays::array_push($funcChunks, $this->emitFunction($this->module->functions[$i]))
             $i = intval($i) + 1
         }
-        $out = $out .. $funcsOut
+        $out = $out .. implode("", $funcChunks)
+
+        var $httpAdapterIndex = 0
+        while ($httpAdapterIndex < count($this->module->httpHandlers)) {
+            var $handlerName = $this->module->httpHandlers[$httpAdapterIndex]
+            var $adapterName = "wolf_http_handler_" .. $handlerName
+            $out = $out .. "define ptr @" .. $adapterName .. "(ptr %env, i64 %req_id, i64 %res_id) {\n"
+            $out = $out .. "entry:\n"
+            $out = $out .. "  %req_value = call ptr @wolf_val_int(i64 %req_id)\n"
+            $out = $out .. "  %res_value = call ptr @wolf_val_int(i64 %res_id)\n"
+            $out = $out .. "  %handler_result = call ptr @" .. $handlerName .. "(ptr %req_value, ptr %res_value)\n"
+            $out = $out .. "  ret ptr %handler_result\n"
+            $out = $out .. "}\n\n"
+            $httpAdapterIndex = intval($httpAdapterIndex) + 1
+        }
+
+        // Keep the generated program executable contract aligned with the Go
+        // backend: initialize runtime arguments, then enter the script body.
+        $out = $out .. "define i32 @main(i32 %argc, ptr %argv) {\n"
+        $out = $out .. "entry:\n"
+        $out = $out .. "  call void @wolf_init_args(i32 %argc, ptr %argv)\n"
+        $out = $out .. "  %wolf_script_result = call i64 @wolf_script_main()\n"
+        $out = $out .. "  %wolf_exit_code = trunc i64 %wolf_script_result to i32\n"
+        $out = $out .. "  ret i32 %wolf_exit_code\n"
+        $out = $out .. "}\n\n"
 
         // Emit string constants
+        var $stringChunks = []
         var $k = 0
         while ($k < count($this->stringConsts)) {
             var $strPair = $this->stringConsts[$k]
@@ -32,7 +98,7 @@ class LLVMEmitter {
             var $label = $strPair[1]
             // We need to escape it properly, but for now we emit the raw bytes + \00
             // $val already has "..." around it, so Strings::Length($val) includes the quotes
-            var $byteLen = intval(Strings::Length($val)) - 1
+            var $byteLen = $this->llvmStringByteLength($val)
             var $escaped = $val
             // Since Wolf Strings::Replace doesn't exist yet, we just print the raw string + \00.
             // Actually, we must remove the trailing quote to append \00", but wait.
@@ -42,20 +108,32 @@ class LLVMEmitter {
             // We can just construct it manually or rely on LLVM's parser handling string values.
             // The Go bootstrap does `c"Hello\00"`.
             // Let's implement a simple SubString to remove the last quote.
-            var $inner = Strings::SubString($val, 0, intval(Strings::Length($val)) - 1)
-            $out = $out .. $label .. " = private unnamed_addr constant [" .. $byteLen .. " x i8] c" .. $inner .. "\\00\"\n"
+            var $escaped = $this->escapeLLVMString($val)
+            Arrays::array_push($stringChunks, $label .. " = private unnamed_addr constant [" .. $byteLen .. " x i8] c\"" .. $escaped .. "\\00\"\n")
             $k = intval($k) + 1
         }
+        $out = $out .. implode("", $stringChunks)
 
         $out = $out .. "\n; --- External Runtime Functions ---\n"
         $out = $out .. "declare void @wolf_print_str(ptr)\n"
+        $out = $out .. "declare void @wolf_init_args(i32, ptr)\n"
         $out = $out .. "declare void @wolf_println()\n"
         $out = $out .. "declare ptr @wolf_int_to_string(i64)\n"
+        $out = $out .. "declare ptr @wolf_strval(i64)\n"
         $out = $out .. "declare i64 @wolf_string_to_int(ptr)\n"
         $out = $out .. "declare ptr @wolf_string_concat(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_string_concat_n(i32, ...)\n"
         $out = $out .. "declare i1 @streq(ptr, ptr)\n"
         $out = $out .. "declare i64 @wolf_equals(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_int_gte(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_is_ascii_digit(ptr)\n"
+        $out = $out .. "declare ptr @wolf_is_ascii_alpha(ptr)\n"
+        $out = $out .. "declare ptr @wolf_token_type_eq(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_closure_create(ptr, i64)\n"
+        $out = $out .. "declare ptr @wolf_req_alloc(i64)\n"
+        $out = $out .. "declare void @wolf_closure_set_env(ptr, i64, ptr)\n"
+        $out = $out .. "declare ptr @wolf_closure_get_env(ptr, i64)\n"
+        $out = $out .. "declare ptr @wolf_closure_get_fn(ptr)\n"
         $out = $out .. "declare ptr @wolf_array_create()\n"
         $out = $out .. "declare void @wolf_array_push(ptr, ptr)\n"
         $out = $out .. "declare i64 @wolf_array_length(ptr)\n"
@@ -63,86 +141,165 @@ class LLVMEmitter {
         $out = $out .. "declare ptr @wolf_map_create()\n"
         $out = $out .. "declare void @wolf_map_set(ptr, ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_map_get(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_index_get(ptr, ptr)\n"
+        $out = $out .. "declare void @wolf_index_set(ptr, ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_class_create(ptr)\n"
         $out = $out .. "declare ptr @wolf_val_int(i64)\n"
         $out = $out .. "declare ptr @wolf_val_float(double)\n"
         $out = $out .. "declare ptr @wolf_val_bool(i32)\n"
-        $out = $out .. "declare i64 @wolf_val_to_i64(ptr)\n"
-        $out = $out .. "declare i1 @wolf_val_truthy(ptr)\n"
-        $out = $out .. "declare ptr @wolf_error(ptr)\n"
+        $out = $out .. "declare i64 @wolf_intval(ptr)\n"
+        $out = $out .. "declare i32 @wolf_boolval(ptr)\n"
+        $out = $out .. "declare void @wolf_throw(ptr)\n"
         $out = $out .. "declare ptr @wolf_strtoupper(ptr)\n"
         $out = $out .. "declare ptr @wolf_strtolower(ptr)\n"
         $out = $out .. "declare ptr @wolf_strlen(ptr)\n"
         $out = $out .. "declare ptr @wolf_trim(ptr)\n"
-        $out = $out .. "declare ptr @wolf_substr(ptr, ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_substr(ptr, i64, i64)\n"
+        $out = $out .. "declare ptr @wolf_strings_substring(ptr, i64, i64)\n"
+        $out = $out .. "declare i64 @wolf_strings_length(ptr)\n"
+        $out = $out .. "declare i64 @wolf_strings_charcode_at(ptr, i64)\n"
         $out = $out .. "declare ptr @wolf_explode(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_implode(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_system_exec_ptr(ptr)\n"
         $out = $out .. "declare ptr @wolf_system_exit_ptr(ptr)\n"
         $out = $out .. "declare ptr @wolf_path_join(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_path_dir(ptr)\n"
         $out = $out .. "declare ptr @wolf_file_write_ptr(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_file_delete_ptr(ptr)\n"
+        $out = $out .. "declare i32 @wolf_file_write(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_file_write_hex(ptr, ptr)\n"
+        $out = $out .. "declare i32 @wolf_file_delete(ptr)\n"
+        $out = $out .. "declare i32 @wolf_file_copy(ptr, ptr)\n"
+        $out = $out .. "declare i32 @wolf_dir_create(ptr)\n"
+        $out = $out .. "declare i32 @wolf_path_is_absolute(ptr)\n"
+        $out = $out .. "declare ptr @wolf_host_target()\n"
+        $out = $out .. "declare i32 @wolf_dir_exists(ptr)\n"
+        $out = $out .. "declare i32 @wolf_file_exists(ptr)\n"
+        $out = $out .. "declare i64 @wolf_system_exec(ptr)\n"
+        $out = $out .. "declare ptr @wolf_process_run(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_file_replace(ptr, ptr)\n"
+        $out = $out .. "declare ptr @wolf_dir_remove_empty(ptr)\n"
+        $out = $out .. "declare ptr @wolf_build_temp_dir(ptr)\n"
+        $out = $out .. "declare ptr @wolf_json_decode(ptr)\n"
+        $out = $out .. "declare ptr @wolf_json_encode(ptr)\n"
+        $out = $out .. "declare ptr @wolf_sha256(ptr)\n"
+        $out = $out .. "declare ptr @wolf_file_sha256(ptr)\n"
+        $out = $out .. "declare void @wolf_system_exit(i64)\n"
         $out = $out .. "declare ptr @wolf_file_read(ptr)\n"
+        $out = $out .. "declare ptr @wolf_sys_getenv(ptr)\n"
+        $out = $out .. "declare i64 @wolf_argc()\n"
+        $out = $out .. "declare ptr @wolf_argv(i64)\n"
         $out = $out .. "declare ptr @wolf_file_basename(ptr)\n"
         $out = $out .. "declare ptr @wolf_dir_exists_ptr(ptr)\n"
         $out = $out .. "declare ptr @wolf_file_exists_ptr(ptr)\n"
-        $out = $out .. "declare i1 @wolf_dir_exists(ptr)\n"
         $out = $out .. "declare ptr @wolf_file_list_dir(ptr)\n"
         $out = $out .. "declare ptr @wolf_str_starts_with(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_str_contains(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_str_ends_with(ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_str_replace(ptr, ptr, ptr)\n"
         $out = $out .. "declare ptr @wolf_str_split(ptr, ptr)\n"
+        $out = $out .. "declare void @wolf_http_serve(i64, ptr)\n"
+        $out = $out .. "declare void @wolf_cgi_serve_with_port(i64, ptr)\n"
+        $out = $out .. "declare ptr @wolf_http_req_method(i64)\n"
+        $out = $out .. "declare ptr @wolf_http_req_path(i64)\n"
+        $out = $out .. "declare ptr @wolf_http_req_query(i64, ptr)\n"
+        $out = $out .. "declare ptr @wolf_http_req_body(i64)\n"
+        $out = $out .. "declare void @wolf_http_res_status(i64, i64)\n"
+        $out = $out .. "declare void @wolf_http_res_header(i64, ptr, ptr)\n"
+        $out = $out .. "declare void @wolf_http_res_write(i64, ptr)\n"
         $out = $out .. "\n"
 
         return $out
     }
 
     public func emitFunction($fn) {
-        var $out = "define " .. $fn->retType .. " @" .. $fn->name .. "("
+        $this->emittedTypes = {}
+        var $functionName = $fn->name
+        if ($functionName == "main") { $functionName = "wolf_script_main" }
+        var $out = []
+        Arrays::array_push($out, "define " .. $fn->retType .. " @" .. $functionName .. "(")
         var $i = 0
         while ($i < count($fn->params)) {
-            $out = $out .. $fn->params[$i]
+            Arrays::array_push($out, $fn->params[$i])
             if (intval($i) + 1 < count($fn->params)) {
-                $out = $out .. ", "
+                Arrays::array_push($out, ", ")
             }
             $i = intval($i) + 1
         }
-        $out = $out .. ") {\n"
-        
-        $i = 0
+        Arrays::array_push($out, ") {\n")
+
+        // LLVM stack slots must dominate every use, so hoist all WIR allocas
+        // from nested control-flow blocks into the function entry block.
+        var $entryBlock = $fn->blocks[0]
+        Arrays::array_push($out, $entryBlock->label .. ":\n")
+        var $blockIdx = 0
+        while ($blockIdx < count($fn->blocks)) {
+            var $allocBlock = $fn->blocks[$blockIdx]
+            var $allocIdx = 0
+            while ($allocIdx < count($allocBlock->instructions)) {
+                var $allocInst = $allocBlock->instructions[$allocIdx]
+                if ($allocInst->opcode == "alloca") {
+                    Arrays::array_push($out, "  " .. $this->emitInstruction($allocInst) .. "\n")
+                }
+                $allocIdx = intval($allocIdx) + 1
+            }
+            $blockIdx = intval($blockIdx) + 1
+        }
+        var $entryIdx = 0
+        while ($entryIdx < count($entryBlock->instructions)) {
+            var $entryInst = $entryBlock->instructions[$entryIdx]
+            if ($entryInst->opcode != "alloca") {
+                Arrays::array_push($out, "  " .. $this->emitInstruction($entryInst) .. "\n")
+            }
+            $entryIdx = intval($entryIdx) + 1
+        }
+
+        $i = 1
         while ($i < count($fn->blocks)) {
             var $block = $fn->blocks[$i]
-            $out = $out .. $this->emitBlock($block)
+            Arrays::array_push($out, $this->emitBlock($block, true))
             $i = intval($i) + 1
         }
-        $out = $out .. "}\n\n"
-        return $out
+        Arrays::array_push($out, "}\n\n")
+        return implode("", $out)
     }
 
-    public func emitBlock($block) {
-        var $out = $block->label .. ":\n"
+    public func emitBlock($block, $skipAllocas) {
+        var $out = [$block->label .. ":\n"]
         var $i = 0
         while ($i < count($block->instructions)) {
             var $inst = $block->instructions[$i]
-            $out = $out .. "  " .. $this->emitInstruction($inst) .. "\n"
+            if (!$skipAllocas || $inst->opcode != "alloca") {
+                Arrays::array_push($out, "  " .. $this->emitInstruction($inst) .. "\n")
+            }
             $i = intval($i) + 1
         }
-        return $out
+        return implode("", $out)
     }
 
     public func emitInstruction($inst) {
         if ($inst->opcode == "alloca") {
             return $inst->dest .. " = alloca " .. $inst->type
         }
+        if ($inst->opcode == "heap_alloca") {
+            return $inst->dest .. " = call ptr @wolf_req_alloc(i64 8)"
+        }
         if ($inst->opcode == "store") {
-            return "store ptr " .. $inst->op1 .. ", ptr " .. $inst->op2
+            var $storedValue = $inst->op1
+            if ($storedValue == "nil") { $storedValue = "null" }
+            return "store ptr " .. $storedValue .. ", ptr " .. $inst->op2
         }
         if ($inst->opcode == "load") {
             return $inst->dest .. " = load " .. $inst->type .. ", ptr " .. $inst->op1
         }
         if ($inst->opcode == "add") {
             return $inst->dest .. " = add " .. $inst->type .. " " .. $inst->op1 .. ", " .. $inst->op2
+        }
+        if ($inst->opcode == "and") {
+            return $inst->dest .. " = and i1 " .. $inst->op1 .. ", " .. $inst->op2
+        }
+        if ($inst->opcode == "or") {
+            return $inst->dest .. " = or i1 " .. $inst->op1 .. ", " .. $inst->op2
         }
         if ($inst->opcode == "string_concat") {
             return $inst->dest .. " = call ptr @wolf_string_concat(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
@@ -181,35 +338,55 @@ class LLVMEmitter {
         }
         if ($inst->opcode == "const_string") {
             var $val = $inst->op1
-            var $label = ""
-            var $found = false
-            var $k = 0
-            while ($k < count($this->stringConsts)) {
-                if ($this->stringConsts[$k][0] == $val) {
-                    $label = $this->stringConsts[$k][1]
-                    $found = true
-                    $k = count($this->stringConsts)
-                } else {
-                    $k = intval($k) + 1
-                }
-            }
-            if (!$found) {
+            var $label = $this->stringLabels[$val]
+            if ($label == nil) {
                 $this->strCounter = intval($this->strCounter) + 1
                 $label = "@.str." .. $this->strCounter
                 Arrays::array_push($this->stringConsts, [$val, $label])
+                $this->stringLabels[$val] = $label
             }
-            return $inst->dest .. " = bitcast ptr " .. $label .. " to ptr"
+            var $byteLen = $this->llvmStringByteLength($val)
+            return $inst->dest .. " = getelementptr [" .. $byteLen .. " x i8], ptr " .. $label .. ", i64 0, i64 0"
         }
         if ($inst->opcode == "call") {
             var $funcName = $inst->op1
+            if ($funcName == "wolf_http_serve" && $this->target == "cgi") {
+                if ($inst->dest != "") {
+                    return $inst->dest .. " = call " .. $inst->type .. " @wolf_cgi_serve_with_port(" .. $inst->op2 .. ")"
+                }
+                return "call " .. $inst->type .. " @wolf_cgi_serve_with_port(" .. $inst->op2 .. ")"
+            }
             if ($funcName == "int_to_string") { $funcName = "wolf_int_to_string" }
             if ($funcName == "string_to_int") { $funcName = "wolf_string_to_int" }
-            
+            if ($funcName == "Strings_Split") { $funcName = "wolf_str_split" }
+            if ($funcName == "Strings_Substring") { $funcName = "wolf_strings_substring" }
+            if ($funcName == "Strings_SubString") { $funcName = "wolf_strings_substring" }
+            if ($funcName == "Strings_Length") { $funcName = "wolf_strings_length" }
+            if ($funcName == "Strings_CharCodeAt") { $funcName = "wolf_strings_charcode_at" }
+            if ($funcName == "Strings_starts_with") { $funcName = "wolf_str_starts_with" }
+            if ($funcName == "Strings_ends_with") { $funcName = "wolf_str_ends_with" }
+            if ($funcName == "Strings_Contains") { $funcName = "wolf_str_contains" }
             if ($inst->dest != "") {
+                $this->emittedTypes[$inst->dest] = $inst->type
                 return $inst->dest .. " = call " .. $inst->type .. " @" .. $funcName .. "(" .. $inst->op2 .. ")"
             } else {
                 return "call " .. $inst->type .. " @" .. $funcName .. "(" .. $inst->op2 .. ")"
             }
+        }
+        if ($inst->opcode == "closure_create") {
+            return $inst->dest .. " = call ptr @wolf_closure_create(ptr @" .. $inst->op1 .. ", i64 " .. $inst->op2 .. ")"
+        }
+        if ($inst->opcode == "closure_get_fn") {
+            return $inst->dest .. " = call ptr @wolf_closure_get_fn(ptr " .. $inst->op1 .. ")"
+        }
+        if ($inst->opcode == "closure_set_env") {
+            return "call void @wolf_closure_set_env(ptr " .. $inst->op1 .. ", " .. $inst->op2 .. ")"
+        }
+        if ($inst->opcode == "closure_get_env") {
+            return $inst->dest .. " = call ptr @wolf_closure_get_env(ptr " .. $inst->op1 .. ", i64 " .. $inst->op2 .. ")"
+        }
+        if ($inst->opcode == "call_indirect") {
+            return $inst->dest .. " = call ptr " .. $inst->op1 .. "(" .. $inst->op2 .. ")"
         }
         if ($inst->opcode == "call_method") {
             var $methodName = $inst->op1
@@ -290,10 +467,13 @@ class LLVMEmitter {
             return "call void @wolf_map_set(ptr " .. $inst->op1 .. ", " .. $inst->op2 .. ")"
         }
         if ($inst->opcode == "index") {
-            return $inst->dest .. " = call ptr @wolf_map_get(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
+            return $inst->dest .. " = call ptr @wolf_index_get(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
+        }
+        if ($inst->opcode == "index_set") {
+            return "call void @wolf_index_set(ptr " .. $inst->op1 .. ", " .. $inst->op2 .. ")"
         }
         if ($inst->opcode == "concat" || $inst->opcode == "interpolate") {
-            return $inst->dest .. " = call ptr @concat_strings(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
+            return $inst->dest .. " = call ptr @wolf_string_concat(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
         }
         if ($inst->opcode == "") { return "" }
         if ($inst->opcode == "nop") { return "" }
@@ -333,20 +513,30 @@ class LLVMEmitter {
         if ($inst->opcode == "trunc_i64_i32") {
             return $inst->dest .. " = trunc i64 " .. $inst->op1 .. " to i32"
         }
+        if ($inst->opcode == "zext_i32_i64") {
+            return $inst->dest .. " = zext i32 " .. $inst->op1 .. " to i64"
+        }
         if ($inst->opcode == "box_bool_i32") {
             return $inst->dest .. " = call ptr @wolf_val_bool(i32 " .. $inst->op1 .. ")"
         }
         if ($inst->opcode == "intval") {
-            return $inst->dest .. " = call i64 @wolf_val_to_i64(ptr " .. $inst->op1 .. ")"
+            if ($this->emittedTypes[$inst->op1] == "i64") {
+                $this->emittedTypes[$inst->dest] = "i64"
+                return $inst->dest .. " = add i64 0, " .. $inst->op1
+            }
+            $this->emittedTypes[$inst->dest] = "i64"
+            return $inst->dest .. " = call i64 @wolf_intval(ptr " .. $inst->op1 .. ")"
         }
         if ($inst->opcode == "inline_i64") {
             return $inst->dest .. " = add i64 0, " .. $inst->op1
         }
         if ($inst->opcode == "boolval") {
-            return $inst->dest .. " = call i1 @wolf_val_truthy(ptr " .. $inst->op1 .. ")"
+            return $inst->dest .. ".boxed = call i32 @wolf_boolval(ptr " .. $inst->op1 .. ")\n  " .. $inst->dest .. " = icmp ne i32 " .. $inst->dest .. ".boxed, 0"
         }
         if ($inst->opcode == "streq_match") {
-            return $inst->dest .. " = call i1 @streq(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")"
+            var $eqResult = $inst->dest .. ".equals"
+            return $eqResult .. " = call i64 @wolf_equals(ptr " .. $inst->op1 .. ", ptr " .. $inst->op2 .. ")\n" ..
+                $inst->dest .. " = icmp ne i64 " .. $eqResult .. ", 0"
         }
         return "; unknown instruction: " .. $inst->opcode
     }

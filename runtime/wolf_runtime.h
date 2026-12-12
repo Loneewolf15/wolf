@@ -82,8 +82,17 @@ const char* wolf_string_trim(const char* s);
 /* --- Data Structures --- */
 void*   wolf_array_create(void);
 void    wolf_array_push(void* arr, void* item);
+void    wolf_array_set(void* arr, int64_t index, void* item);
 void*   wolf_array_get(void* arr, int64_t index);
 int64_t wolf_array_length(void* arr);
+/* Execute one program with argv elements from a Wolf array; no shell is used. */
+void* wolf_process_run(const char* program, void* args);
+void* wolf_file_replace(const char* source, const char* destination);
+void* wolf_dir_remove_empty(const char* path);
+const char* wolf_build_temp_dir(const char* parent);
+int wolf_dir_create(const char* path);
+int wolf_path_is_absolute(const char* path);
+const char* wolf_host_target(void);
 
 void*   wolf_map_create(void);
 void    wolf_map_set(void* map, const char* key, void* value);
@@ -91,12 +100,16 @@ void    wolf_map_set_int(void* map, const char* key, int64_t value);
 void    wolf_map_set_float(void* map, const char* key, double value);
 void    wolf_map_set_bool(void* map, const char* key, int value);
 void*   wolf_map_get(void* map, const char* key);
+void*   wolf_index_get(void* container, void* index);
+void    wolf_index_set(void* container, void* index, void* value);
 
 /* --- Typed Value Constructors --- */
 wolf_value_t* wolf_val_int(int64_t i);
 wolf_value_t* wolf_val_float(double f);
 wolf_value_t* wolf_val_bool(int b);
 wolf_value_t* wolf_val_array(void* arr);
+wolf_value_t* wolf_strlen(const char* s);
+int64_t wolf_equals(const char* left, const char* right);
 
 void* wolf_class_create(const char* name);
 
@@ -227,8 +240,8 @@ const char* wolf_number_format(double number, int64_t decimals,
 /* --- Stdlib Strings & JSON --- */
 int         wolf_strings_contains(const char* s, const char* substr);
 const char* wolf_strings_upper(const char* s);
-const char* wolf_strings_split(const char* s, const char* sep);
-const char* wolf_strings_join(const char* arr, const char* sep);
+void*       wolf_strings_split(const char* s, const char* sep);
+const char* wolf_strings_join(void* arr, const char* sep);
 const char* wolf_json_encode(void* obj);
 int64_t     wolf_strings_charcode_at(const char* s, int64_t index);
 
@@ -245,6 +258,8 @@ void  wolf_free(void* ptr);
 typedef void (*wolf_http_handler_t)(int64_t req_id, int64_t res_id);
 
 void        wolf_http_serve(int64_t port, void* handler_ptr);
+void        wolf_cgi_serve(void* handler_ptr);
+void        wolf_cgi_serve_with_port(int64_t port, void* handler_ptr);
 const char* wolf_http_req_method(int64_t req_id);
 const char* wolf_http_req_path(int64_t req_id);
 const char* wolf_http_req_query(int64_t req_id, const char* key);
@@ -317,6 +332,7 @@ const char* wolf_str_replace(const char* find, const char* rep, const char* s);
 const char* wolf_str_repeat(const char* s, int64_t times);
 const char* wolf_str_pad(const char* s, int64_t len, const char* pad);
 void*       wolf_explode(const char* sep, const char* s);
+void*       wolf_str_split(const char* s, const char* sep);
 const char* wolf_implode(const char* sep, void* arr);
 const char* wolf_substr(const char* s, int64_t start, int64_t len);
 int64_t     wolf_strpos(const char* s, const char* sub);
@@ -363,6 +379,10 @@ double  wolf_math_hypot(double a, double b);
 /* --- Type Casting --- */
  
 int64_t     wolf_intval(const char* s);
+const char* wolf_int_gte(const char* left, const char* right);
+const char* wolf_is_ascii_digit(const char* codepoint);
+const char* wolf_is_ascii_alpha(const char* codepoint);
+const char* wolf_token_type_eq(const char* left, const char* right);
 double      wolf_floatval(const char* s);
 const char* wolf_strval(int64_t n);
 int         wolf_boolval(const char* s);
@@ -384,6 +404,7 @@ void wolf_crypto_init(void);
 /* --- Hashing --- */
 const char* wolf_md5(const char* s);
 const char* wolf_sha256(const char* s);
+const char* wolf_file_sha256(const char* path);
 const char* wolf_sha512(const char* s);
 const char* wolf_hash(const char* algo, const char* s);
 const char* wolf_hash_hmac(const char* algo, const char* data, const char* key);
@@ -511,6 +532,7 @@ int wolf_is_alpha_num(const char* s);
 int         wolf_file_exists(const char* path);
 const char* wolf_file_read(const char* path);
 int         wolf_file_write(const char* path, const char* data);
+int         wolf_file_write_hex(const char* path, const char* hex_data);
 int         wolf_file_save(const char* path, const char* b64_data);  /* Save binary upload to disk (b64 decode + binary write) */
 int         wolf_file_append(const char* path, const char* data);
 int         wolf_file_delete(const char* path);
@@ -593,7 +615,7 @@ const char* wolf_get_error(void);
 int         wolf_has_error(void);
 void        wolf_clear_error(void);
 
-/* --- Mailer Validation --- */
-void        wolf_mailer_validate_config(void);
+/* --- Cron Scheduler --- */
+void        wolf_cron_schedule(const char* schedule, void* closure);
 
 #endif /* WOLF_RUNTIME_H */

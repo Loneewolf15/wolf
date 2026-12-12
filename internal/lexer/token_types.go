@@ -69,6 +69,8 @@ const (
 	// Concurrency & Observability blocks
 	TOKEN_AT_SUPERVISE // @supervise
 	TOKEN_AT_TRACE     // @trace
+	TOKEN_AT_SAFE      // @safe
+	TOKEN_AT_CRON      // @cron
 
 	// Operators — Arithmetic
 	TOKEN_PLUS      // +
@@ -182,6 +184,8 @@ var tokenTypeNames = map[TokenType]string{
 	TOKEN_AT_MODEL:            "AT_MODEL",
 	TOKEN_AT_SUPERVISE:        "AT_SUPERVISE",
 	TOKEN_AT_TRACE:            "AT_TRACE",
+	TOKEN_AT_SAFE:             "AT_SAFE",
+	TOKEN_AT_CRON:             "AT_CRON",
 	TOKEN_PLUS:                "PLUS",
 	TOKEN_MINUS:               "MINUS",
 	TOKEN_STAR:                "STAR",

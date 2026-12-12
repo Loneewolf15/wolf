@@ -1,0 +1,11 @@
+func find_three($limit: int) -> int {
+    var $index = 0
+    while ($index < $limit) {
+        if ($index >= 3) {
+            return $index
+        }
+        $index = $index + 1
+    }
+    return 9
+}
+return find_three(8)

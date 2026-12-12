@@ -8,18 +8,26 @@ import (
 	"path/filepath"
 	"strings"
 
+	"context"
 	"github.com/spf13/cobra"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
 	"wolf/internal/compiler"
 	"wolf/internal/config"
 	"wolf/internal/dashboard"
 	"wolf/internal/deploy"
+	"wolf/internal/devserver"
 	"wolf/internal/explain"
+	"wolf/internal/formatter"
 	"wolf/internal/lsp"
 	"wolf/internal/migrate"
 	"wolf/internal/packager"
 	"wolf/internal/pythonenv"
 	"wolf/internal/scaffold"
 	"wolf/internal/tester"
+	"wolf/internal/watcher"
 )
 
 var version = "0.1.0-dev"
@@ -38,6 +46,7 @@ database layer, and embeds CPython for native ML library access.`,
 	var strict bool
 
 	var jsonOutput bool
+	var bootstrap bool
 
 	buildCmd := &cobra.Command{
 		Use:   "build [file]",
@@ -99,6 +108,7 @@ database layer, and embeds CPython for native ML library access.`,
 
 			c.Verbose = verbose
 			c.StrictMode = strict
+			c.DisablePlugins = bootstrap
 
 			result, err := c.Build(string(source), filename)
 			if err != nil {
@@ -127,6 +137,8 @@ database layer, and embeds CPython for native ML library access.`,
 		},
 	}
 	buildCmd.Flags().BoolVar(&jsonOutput, "json", false, "Output compiler diagnostics in structured JSON format")
+	buildCmd.Flags().BoolVar(&bootstrap, "bootstrap", false, "Disable Go plugin autodiscovery & compilation for self-hosting builds")
+	buildCmd.Flags().BoolVar(&bootstrap, "no-plugins", false, "Disable Go plugin autodiscovery & compilation")
 
 	runCmd := &cobra.Command{
 		Use:   "run [file]",
@@ -218,26 +230,44 @@ database layer, and embeds CPython for native ML library access.`,
 	checkCmd.Flags().BoolVar(&jsonOutput, "json", false, "Output compiler diagnostics in structured JSON format")
 
 	fmtCmd := &cobra.Command{
-		Use:   "fmt [file]",
-		Short: "Format a Wolf source file",
+		Use:   "fmt [file_or_dir]",
+		Short: "Format a Wolf source file or directory",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return fmt.Errorf("wolf fmt: not yet implemented")
+			path := args[0]
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return formatter.FormatDir(path)
+			}
+			err = formatter.FormatFile(path)
+			if err != nil {
+				fmt.Printf("Error formatting %s: %v\n", path, err)
+				return err
+			}
+			fmt.Printf("Formatted %s\n", path)
+			return nil
 		},
 	}
 
+	var testDirFlag string
 	testCmd := &cobra.Command{
 		Use:   "test [dir]",
 		Short: "Run Wolf test files",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, _ := os.Getwd()
-			if len(args) > 0 {
+			if testDirFlag != "" {
+				dir = testDirFlag
+			} else if len(args) > 0 {
 				dir = args[0]
 			}
 			return tester.Run(dir)
 		},
 	}
+	testCmd.Flags().StringVar(&testDirFlag, "dir", "", "Directory containing test files")
 
 	// Python environment subcommands
 	pythonCmd := &cobra.Command{
@@ -637,32 +667,32 @@ database layer, and embeds CPython for native ML library access.`,
 
 	initCmd := &cobra.Command{
 		Use:   "init",
-		Short: "Interactively generate a wolf.json manifest",
+		Short: "Interactively generate a wolf.mod manifest",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectRoot, err := os.Getwd()
 			if err != nil {
 				return err
 			}
-			manifestPath := filepath.Join(projectRoot, "wolf.json")
+			manifestPath := filepath.Join(projectRoot, "wolf.mod")
 			if _, err := os.Stat(manifestPath); err == nil {
-				return fmt.Errorf("wolf.json already exists")
+				return fmt.Errorf("wolf.mod already exists")
 			}
 			m := &packager.Manifest{
 				Name:         "github.com/myorg/myapp",
 				Version:      "1.0.0",
 				Dependencies: make(map[string]string),
 			}
-			if err := packager.WriteManifest(manifestPath, m); err != nil {
+			if err := packager.WriteModFile(manifestPath, m); err != nil {
 				return err
 			}
-			fmt.Println("wolf init: generated wolf.json ✓")
+			fmt.Println("wolf init: generated wolf.mod ✓")
 			return nil
 		},
 	}
 
 	addCmd := &cobra.Command{
 		Use:   "add <pkg> [version]",
-		Short: "Add a dependency to wolf.json and install it",
+		Short: "Add a dependency to wolf.mod and install it",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pkg := args[0]
@@ -675,22 +705,22 @@ database layer, and embeds CPython for native ML library access.`,
 			if err != nil {
 				return err
 			}
-			manifestPath := filepath.Join(projectRoot, "wolf.json")
-			m, err := packager.ParseManifest(manifestPath)
+			manifestPath := filepath.Join(projectRoot, "wolf.mod")
+			m, err := packager.ParseModFile(manifestPath)
 			if err != nil {
 				if os.IsNotExist(err) {
-					fmt.Println("wolf.json not found, running init...")
+					fmt.Println("wolf.mod not found, running init...")
 					if err := initCmd.RunE(cmd, []string{}); err != nil {
 						return err
 					}
-					m, _ = packager.ParseManifest(manifestPath)
+					m, _ = packager.ParseModFile(manifestPath)
 				} else {
 					return err
 				}
 			}
 
 			m.Dependencies[pkg] = version
-			if err := packager.WriteManifest(manifestPath, m); err != nil {
+			if err := packager.WriteModFile(manifestPath, m); err != nil {
 				return err
 			}
 
@@ -701,7 +731,7 @@ database layer, and embeds CPython for native ML library access.`,
 
 	installCmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install dependencies defined in wolf.json",
+		Short: "Install dependencies defined in wolf.mod",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			projectRoot, err := os.Getwd()
 			if err != nil {
@@ -723,17 +753,112 @@ database layer, and embeds CPython for native ML library access.`,
 		},
 	}
 
+	var devPort int
 	devCmd := &cobra.Command{
-		Use:   "dev",
+		Use:   "dev [file]",
 		Short: "Start the Wolf development server and observability dashboard",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			filename := ""
+			if len(args) > 0 {
+				filename = args[0]
+			} else {
+				if _, err := os.Stat("src/main.wolf"); err == nil {
+					filename = "src/main.wolf"
+				} else if _, err := os.Stat("main.wolf"); err == nil {
+					filename = "main.wolf"
+				} else {
+					return fmt.Errorf("no input file specified. Please provide a file or create src/main.wolf")
+				}
+			}
+
+			projectRoot, err := os.Getwd()
+			if err != nil {
+				return fmt.Errorf("wolf: cannot determine working directory: %w", err)
+			}
+
 			fmt.Println("wolf dev: starting observability dashboard on port 8081")
 			dashboard.Start(8080)
 
-			// For now, just block forever
-			select {}
+			ds := devserver.New()
+			var rebuildMu sync.Mutex
+
+			doBuild := func() {
+				rebuildMu.Lock()
+				defer rebuildMu.Unlock()
+
+				source, err := os.ReadFile(filename)
+				if err != nil {
+					fmt.Printf("wolf dev: cannot read file: %v\n", err)
+					return
+				}
+
+				c, err := compiler.NewWithConfig(projectRoot)
+				if err != nil {
+					c = compiler.New()
+				}
+
+				configPath := filepath.Join(projectRoot, "wolf.config")
+				if _, statErr := os.Stat(configPath); os.IsNotExist(statErr) {
+					if strings.Contains(string(source), "wolf_http_serve") {
+						c.Config.Target.Mode = "api"
+					} else {
+						c.Config.Target.Mode = "script"
+					}
+				}
+
+				start := time.Now()
+				result, err := c.Build(string(source), filename)
+				duration := time.Since(start)
+				if err != nil {
+					fmt.Println("wolf dev: build error (unchanged)")
+					return
+				}
+
+				fmt.Printf("wolf dev: rebuilt in %v ✓\n", duration)
+				if err := ds.Restart(result.OutputPath, devPort); err != nil {
+					fmt.Printf("wolf dev: failed to restart: %v\n", err)
+				}
+			}
+
+			// Initial build
+			doBuild()
+
+			w := watcher.New(projectRoot, 300*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			defer w.Close()
+
+			var debounceTimer *time.Timer
+			var debounceMu sync.Mutex
+
+			triggerBuild := func() {
+				debounceMu.Lock()
+				defer debounceMu.Unlock()
+				if debounceTimer != nil {
+					debounceTimer.Stop()
+				}
+				debounceTimer = time.AfterFunc(200*time.Millisecond, doBuild)
+			}
+
+			w.Watch(ctx, func(path string) {
+				if !strings.HasSuffix(path, ".wolf") && !strings.HasSuffix(path, ".c") && !strings.HasSuffix(path, ".go") {
+					return
+				}
+				triggerBuild()
+			})
+
+			// Handle graceful shutdown
+			sigs := make(chan os.Signal, 1)
+			signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+			<-sigs
+
+			fmt.Println("\nwolf dev: shutting down...")
+			cancel()
+			ds.Stop()
+			return nil
 		},
 	}
+	devCmd.Flags().IntVar(&devPort, "port", 8080, "Port for the dev server")
 
 	// ==================== wolf explain ====================
 	explainCmd := &cobra.Command{

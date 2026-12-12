@@ -2,21 +2,31 @@ package lsp
 
 import (
 	"strings"
+	"sync"
 
 	"wolf/internal/compiler"
 	"wolf/internal/parser"
 	"wolf/internal/resolver"
 )
 
-type Handler struct {
-	vfs      map[string]string
-	program  *parser.Program
-	resolver *resolver.Resolver
+type DocumentState struct {
+	Program  *parser.Program
+	Resolver *resolver.Resolver
+	Version  int
 }
 
-func NewHandler() *Handler {
+type Handler struct {
+	server    *Server
+	vfs       map[string]string
+	documents map[string]*DocumentState
+	mu        sync.RWMutex
+}
+
+func NewHandler(s *Server) *Handler {
 	return &Handler{
-		vfs: make(map[string]string),
+		server:    s,
+		vfs:       make(map[string]string),
+		documents: make(map[string]*DocumentState),
 	}
 }
 
@@ -39,8 +49,12 @@ func (h *Handler) DidOpen(params DidOpenTextDocumentParams) {
 	uri := params.TextDocument.URI
 	text := params.TextDocument.Text
 	path := uriToPath(uri)
+
+	h.mu.Lock()
 	h.vfs[path] = text
-	h.checkFile(path, text)
+	h.mu.Unlock()
+
+	go h.checkFile(path, text)
 }
 
 func (h *Handler) DidChange(params DidChangeTextDocumentParams) {
@@ -48,23 +62,54 @@ func (h *Handler) DidChange(params DidChangeTextDocumentParams) {
 	if len(params.ContentChanges) > 0 {
 		text := params.ContentChanges[0].Text
 		path := uriToPath(uri)
+
+		h.mu.Lock()
 		h.vfs[path] = text
-		h.checkFile(path, text)
+		h.mu.Unlock()
+
+		// Simple async dispatch, in a real system we'd use debouncing/cancellation
+		go h.checkFile(path, text)
 	}
+}
+
+func (h *Handler) DidSave(params DidSaveTextDocumentParams) {
+	uri := params.TextDocument.URI
+	path := uriToPath(uri)
+
+	h.mu.RLock()
+	text := h.vfs[path]
+	h.mu.RUnlock()
+
+	go h.checkFile(path, text)
 }
 
 func (h *Handler) checkFile(path, text string) {
 	// Run the compiler up to type checking
 	c := compiler.New()
-	c.VFS = h.vfs
+
+	h.mu.RLock()
+	// create a copy of VFS for the compiler to avoid race conditions
+	vfsCopy := make(map[string]string)
+	for k, v := range h.vfs {
+		vfsCopy[k] = v
+	}
+	h.mu.RUnlock()
+
+	c.VFS = vfsCopy
 
 	res, _ := c.Check(text, path)
+
+	h.mu.Lock()
+	if h.documents[path] == nil {
+		h.documents[path] = &DocumentState{}
+	}
 	if res.Program != nil {
-		h.program = res.Program
+		h.documents[path].Program = res.Program
 	}
 	if res.Resolver != nil {
-		h.resolver = res.Resolver
+		h.documents[path].Resolver = res.Resolver
 	}
+	h.mu.Unlock()
 
 	// Map lexer.WolfError to LSP Diagnostics
 	var diagnostics []Diagnostic
@@ -102,18 +147,18 @@ func (h *Handler) checkFile(path, text string) {
 		URI:         pathToURI(path),
 		Diagnostics: diagnostics,
 	}
-	SendNotification("textDocument/publishDiagnostics", params)
+	h.server.SendNotification("textDocument/publishDiagnostics", params)
 }
 
 func (h *Handler) Hover(params HoverParams) *Hover {
-	if h.program == nil {
+	if h.getProgram(params.TextDocument.URI) == nil {
 		return nil
 	}
 
 	line := params.Position.Line + 1
 	col := params.Position.Character + 1
 
-	node := FindNodeAtPosition(h.program, line, col)
+	node := FindNodeAtPosition(h.getProgram(params.TextDocument.URI), line, col)
 	if node == nil {
 		return nil
 	}
@@ -163,8 +208,8 @@ func (h *Handler) Hover(params HoverParams) *Hover {
 	}
 
 	markdown := "```wolf\n" + name + ": " + typeName + "\n```"
-	if h.resolver != nil {
-		if resolvedGo, ok := h.resolver.ResolvedNames()[name]; ok {
+	if h.getResolver(params.TextDocument.URI) != nil {
+		if resolvedGo, ok := h.getResolver(params.TextDocument.URI).ResolvedNames()[name]; ok {
 			markdown += "\n*Resolved to Go variable: `" + resolvedGo + "`*"
 		}
 	}
@@ -178,14 +223,14 @@ func (h *Handler) Hover(params HoverParams) *Hover {
 }
 
 func (h *Handler) Definition(params DefinitionParams) *Location {
-	if h.program == nil {
+	if h.getProgram(params.TextDocument.URI) == nil {
 		return nil
 	}
 
 	line := params.Position.Line + 1
 	col := params.Position.Character + 1
 
-	node := FindNodeAtPosition(h.program, line, col)
+	node := FindNodeAtPosition(h.getProgram(params.TextDocument.URI), line, col)
 	if node == nil {
 		return nil
 	}
@@ -200,10 +245,14 @@ func (h *Handler) Definition(params DefinitionParams) *Location {
 	}
 
 	// Simple definition search across top-level statements
-	for _, stmt := range h.program.Statements {
+	for _, stmt := range h.getProgram(params.TextDocument.URI).Statements {
 		if fd, ok := stmt.(*parser.FuncDecl); ok && fd.Name == name {
+			uri := params.TextDocument.URI
+			if fd.Pos().File != "" {
+				uri = pathToURI(fd.Pos().File)
+			}
 			return &Location{
-				URI: params.TextDocument.URI,
+				URI: uri,
 				Range: Range{
 					Start: ConvertPos(fd.Pos()),
 					End:   ConvertPos(fd.Pos()),
@@ -211,8 +260,12 @@ func (h *Handler) Definition(params DefinitionParams) *Location {
 			}
 		}
 		if cd, ok := stmt.(*parser.ClassDecl); ok && cd.Name == name {
+			uri := params.TextDocument.URI
+			if cd.Pos().File != "" {
+				uri = pathToURI(cd.Pos().File)
+			}
 			return &Location{
-				URI: params.TextDocument.URI,
+				URI: uri,
 				Range: Range{
 					Start: ConvertPos(cd.Pos()),
 					End:   ConvertPos(cd.Pos()),
@@ -220,8 +273,12 @@ func (h *Handler) Definition(params DefinitionParams) *Location {
 			}
 		}
 		if vd, ok := stmt.(*parser.VarDecl); ok && vd.Name == name {
+			uri := params.TextDocument.URI
+			if vd.Pos().File != "" {
+				uri = pathToURI(vd.Pos().File)
+			}
 			return &Location{
-				URI: params.TextDocument.URI,
+				URI: uri,
 				Range: Range{
 					Start: ConvertPos(vd.Pos()),
 					End:   ConvertPos(vd.Pos()),
@@ -256,32 +313,13 @@ func (h *Handler) Completion(params CompletionParams) *CompletionList {
 		{Label: "catch", Kind: CompletionItemKindKeyword},
 	}
 
-	if h.program != nil {
-		for _, stmt := range h.program.Statements {
-			if fd, ok := stmt.(*parser.FuncDecl); ok && fd.Name != "" {
-				items = append(items, CompletionItem{
-					Label: fd.Name,
-					Kind:  CompletionItemKindFunction,
-				})
-			}
-			if cd, ok := stmt.(*parser.ClassDecl); ok && cd.Name != "" {
-				items = append(items, CompletionItem{
-					Label: cd.Name,
-					Kind:  CompletionItemKindClass,
-				})
-			}
-			if vd, ok := stmt.(*parser.VarDecl); ok && vd.Name != "" {
-				items = append(items, CompletionItem{
-					Label: vd.Name,
-					Kind:  CompletionItemKindVariable,
-				})
-			}
-		}
+	if h.getProgram(params.TextDocument.URI) != nil {
+		items = append(items, FindAllDeclarations(h.getProgram(params.TextDocument.URI))...)
 	}
 
 	// Include known variables from resolver
-	if h.resolver != nil {
-		for name := range h.resolver.ResolvedNames() {
+	if h.getResolver(params.TextDocument.URI) != nil {
+		for name := range h.getResolver(params.TextDocument.URI).ResolvedNames() {
 			if name != "" && name[0] == '$' {
 				items = append(items, CompletionItem{
 					Label: name,
@@ -306,13 +344,13 @@ func pathToURI(path string) string {
 }
 
 func (h *Handler) DocumentSymbol(params DocumentSymbolParams) []DocumentSymbol {
-	if h.program == nil {
+	if h.getProgram(params.TextDocument.URI) == nil {
 		return nil
 	}
 
 	var symbols []DocumentSymbol
 
-	for _, stmt := range h.program.Statements {
+	for _, stmt := range h.getProgram(params.TextDocument.URI).Statements {
 		if fd, ok := stmt.(*parser.FuncDecl); ok && fd.Name != "" {
 			symbols = append(symbols, DocumentSymbol{
 				Name:           fd.Name,
@@ -348,4 +386,24 @@ func (h *Handler) DocumentSymbol(params DocumentSymbolParams) []DocumentSymbol {
 	}
 
 	return symbols
+}
+
+func (h *Handler) getProgram(uri string) *parser.Program {
+	path := uriToPath(uri)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if doc, ok := h.documents[path]; ok {
+		return doc.Program
+	}
+	return nil
+}
+
+func (h *Handler) getResolver(uri string) *resolver.Resolver {
+	path := uriToPath(uri)
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if doc, ok := h.documents[path]; ok {
+		return doc.Resolver
+	}
+	return nil
 }

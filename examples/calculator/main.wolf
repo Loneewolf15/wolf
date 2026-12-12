@@ -1,0 +1,41 @@
+// Small command-line calculator compiled and run by the Wolf-native toolchain.
+// Usage: wolf-calculator <left integer> <+|-|*|/> <right integer>
+
+func calculate($left: int, $operator: string, $right: int) -> int {
+    if ($operator == "+") {
+        return $left + $right
+    }
+    if ($operator == "-") {
+        return $left - $right
+    }
+    if ($operator == "*") {
+        return $left * $right
+    }
+    if ($operator == "/") {
+        return $left / $right
+    }
+    return 0
+}
+
+var $argc = wolf_argc()
+if ($argc != 4) {
+    print("usage: wolf-calculator <left> <+|-|*|/> <right>")
+    wolf_system_exit(2)
+}
+
+var $left = intval(wolf_argv(1))
+var $operator = wolf_argv(2)
+var $right = intval(wolf_argv(3))
+
+if ($operator == "/" && $right == 0) {
+    print("error: division by zero")
+    wolf_system_exit(2)
+}
+
+if ($operator != "+" && $operator != "-" && $operator != "*" && $operator != "/") {
+    print("error: unsupported operator")
+    wolf_system_exit(2)
+}
+
+var $answer = calculate($left, $operator, $right)
+print(int_to_string($answer))

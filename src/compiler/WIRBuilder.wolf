@@ -8,9 +8,12 @@ class WIRBuilder {
     public $regCounter = "0"
     public $labelCounter = "0"
     public $declaredVars = {}
+    public $declaredVarNames = []
+    public $varSlots = {}
     public $varClass = {}
     public $typeMap = {}
     public $arenaContext = false
+    public $closureCounter = 0
 
     public func __construct() {
         $this->module = new WIRModule("main")
@@ -31,21 +34,27 @@ class WIRBuilder {
     }
 
     public func build($program) {
+        var $traceCompiler = wolf_sys_getenv("WOLF_TRACE_COMPILER")
         // Initialize an entrypoint function for top-level statements
         $this->regCounter = "0"
         $this->labelCounter = "0"
         $this->hasMainFunc = false
         $this->declaredVars = {}
+        $this->declaredVarNames = []
+        $this->varSlots = {}
         $this->varClass = {}
         $this->typeMap = {}
         $this->arenaContext = false
+        $this->closureCounter = 0
         $this->currentFunc = new WIRFunction("main", [], "i64")
         $this->currentBlock = new WIRBlock("entry")
         $this->currentFunc->addBlock($this->currentBlock)
 
         var $i = 0
         while ($i < count($program->statements)) {
+            if ($traceCompiler == "1") { print("[wolf-trace] WIR statement start " .. $i .. ": " .. $program->statements[$i]->type) }
             $this->buildStmt($program->statements[$i])
+            if ($traceCompiler == "1") { print("[wolf-trace] WIR statement complete " .. $i) }
             $i = intval($i) + 1
         }
         // If the user defined func main(), call it at the end of the top-level script
@@ -57,7 +66,9 @@ class WIRBuilder {
         $this->currentBlock->addInstruction(new WIRInstruction("ret", "", "0", "", "i64"))
         $this->module->addFunction($this->currentFunc)
 
+        if ($traceCompiler == "1") { print("[wolf-trace] WIR module optimization start") }
         $this->optimizeModule()
+        if ($traceCompiler == "1") { print("[wolf-trace] WIR module optimization complete") }
         return $this->module
     }
 
@@ -73,9 +84,11 @@ class WIRBuilder {
                 }
             }
             // For now, treat all vars as dynamically typed ptrs
-            $this->declaredVars[$stmt->name] = true
-            $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $stmt->name, "", "", "ptr"))
-            $this->currentBlock->addInstruction(new WIRInstruction("store", "", $val, "%" .. $stmt->name, "ptr"))
+            if ($this->declaredVars[$stmt->name] == nil) {
+                $this->registerVar($stmt->name)
+                $this->currentBlock->addInstruction(new WIRInstruction("alloca", $this->varSlots[$stmt->name], "", "", "ptr"))
+            }
+            $this->currentBlock->addInstruction(new WIRInstruction("store", "", $val, $this->varSlots[$stmt->name], "ptr"))
         } else if ($stmt->type == "AssignStmt") {
             var $val = $this->buildExpr($stmt->value)
             if ($stmt->value != nil) {
@@ -87,15 +100,19 @@ class WIRBuilder {
             }
             if ($stmt->target->type == "DollarIdent") {
                 if ($this->declaredVars[$stmt->target->name] == nil) {
-                    $this->declaredVars[$stmt->target->name] = true
-                    $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $stmt->target->name, "", "", "ptr"))
+                    $this->registerVar($stmt->target->name)
+                    $this->currentBlock->addInstruction(new WIRInstruction("alloca", $this->varSlots[$stmt->target->name], "", "", "ptr"))
                 }
-                $this->currentBlock->addInstruction(new WIRInstruction("store", "", $val, "%" .. $stmt->target->name, "ptr"))
+                $this->currentBlock->addInstruction(new WIRInstruction("store", "", $val, $this->varSlots[$stmt->target->name], "ptr"))
             } else if ($stmt->target->type == "PropertyAccess") {
                 var $objReg = $this->buildExpr($stmt->target->object)
                 var $strReg = $this->nextReg()
                 $this->currentBlock->addInstruction(new WIRInstruction("const_string", $strReg, "\"" .. $stmt->target->property .. "\"", "", "ptr"))
                 $this->currentBlock->addInstruction(new WIRInstruction("set_property", "", $objReg, $strReg .. ", ptr " .. $val, "ptr"))
+            } else if ($stmt->target->type == "IndexExpr") {
+                var $objReg = $this->buildExpr($stmt->target->object)
+                var $indexReg = $this->buildExpr($stmt->target->index)
+                $this->currentBlock->addInstruction(new WIRInstruction("index_set", "", $objReg, "ptr " .. $indexReg .. ", ptr " .. $val, "ptr"))
             }
         } else if ($stmt->type == "BlockStmt") {
             var $k = 0
@@ -246,6 +263,8 @@ class WIRBuilder {
             var $savedReg = $this->regCounter
             var $savedLabel = $this->labelCounter
             var $savedVars = $this->declaredVars
+            var $savedVarNames = $this->declaredVarNames
+            var $savedVarSlots = $this->varSlots
             
             $this->regCounter = "0"
             $this->labelCounter = "0"
@@ -265,6 +284,8 @@ class WIRBuilder {
             }
             
             $this->declaredVars = {}
+            $this->declaredVarNames = []
+            $this->varSlots = {}
             $this->varClass = {}
             $this->currentFunc = new WIRFunction($funcName, $params, "ptr")
             $this->currentBlock = new WIRBlock("entry")
@@ -273,7 +294,7 @@ class WIRBuilder {
             $i = 0
             while ($i < count($stmt->params)) {
                 var $p = $stmt->params[$i]
-                $this->declaredVars[$p->name] = true
+                $this->registerVar($p->name)
                 $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $p->name, "", "", "ptr"))
                 $this->currentBlock->addInstruction(new WIRInstruction("store", "", "%" .. $p->name .. "_param", "%" .. $p->name, "ptr"))
                 $i = intval($i) + 1
@@ -294,7 +315,52 @@ class WIRBuilder {
             $this->regCounter = $savedReg
             $this->labelCounter = $savedLabel
             $this->declaredVars = $savedVars
+            $this->declaredVarNames = $savedVarNames
+            $this->varSlots = $savedVarSlots
         } else if ($stmt->type == "ClassDecl") {
+            var $hasConstructor = false
+            var $methodScan = 0
+            while ($methodScan < count($stmt->methods)) {
+                if ($stmt->methods[$methodScan]->name == "__construct") {
+                    $hasConstructor = true
+                }
+                $methodScan = intval($methodScan) + 1
+            }
+            if (!$hasConstructor) {
+                var $savedFunc = $this->currentFunc
+                var $savedBlock = $this->currentBlock
+                var $savedReg = $this->regCounter
+                var $savedLabel = $this->labelCounter
+                var $savedVars = $this->declaredVars
+                var $savedVarNames = $this->declaredVarNames
+                var $savedVarSlots = $this->varSlots
+                var $savedClasses = $this->varClass
+                $this->regCounter = "0"
+                $this->labelCounter = "0"
+                $this->declaredVars = {}
+                $this->declaredVarNames = []
+                $this->varSlots = {}
+                $this->varClass = {}
+                $this->currentFunc = new WIRFunction($stmt->name .. "_new", [], "ptr")
+                $this->currentBlock = new WIRBlock("entry")
+                $this->currentFunc->addBlock($this->currentBlock)
+                $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%this", "", "", "ptr"))
+                var $newInstance = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("class_create", $newInstance, $stmt->name, "", "ptr"))
+                $this->currentBlock->addInstruction(new WIRInstruction("store", "", $newInstance, "%this", "ptr"))
+                var $newResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("load", $newResult, "%this", "", "ptr"))
+                $this->currentBlock->addInstruction(new WIRInstruction("ret", "", $newResult, "", "ptr"))
+                $this->module->addFunction($this->currentFunc)
+                $this->currentFunc = $savedFunc
+                $this->currentBlock = $savedBlock
+                $this->regCounter = $savedReg
+                $this->labelCounter = $savedLabel
+                $this->declaredVars = $savedVars
+                $this->declaredVarNames = $savedVarNames
+                $this->varSlots = $savedVarSlots
+                $this->varClass = $savedClasses
+            }
             var $i = 0
             while ($i < count($stmt->methods)) {
                 var $m = $stmt->methods[$i]
@@ -309,6 +375,8 @@ class WIRBuilder {
                 var $savedReg = $this->regCounter
                 var $savedLabel = $this->labelCounter
                 var $savedVars = $this->declaredVars
+                var $savedVarNames = $this->declaredVarNames
+                var $savedVarSlots = $this->varSlots
                 
                 var $params = []
                 if ($m->name != "__construct") {
@@ -325,13 +393,15 @@ class WIRBuilder {
                 $this->regCounter = "0"
                 $this->labelCounter = "0"
                 $this->declaredVars = {}
+                $this->declaredVarNames = []
+                $this->varSlots = {}
                 $this->varClass = {}
                 $this->varClass["this"] = $stmt->name
                 $this->currentFunc = new WIRFunction($mName, $params, "ptr")
                 $this->currentBlock = new WIRBlock("entry")
                 $this->currentFunc->addBlock($this->currentBlock)
                 
-                $this->declaredVars["this"] = true
+                $this->registerVar("this")
                 if ($m->name != "__construct") {
                     $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%this", "", "", "ptr"))
                     $this->currentBlock->addInstruction(new WIRInstruction("store", "", "%this_param", "%this", "ptr"))
@@ -345,7 +415,7 @@ class WIRBuilder {
                 $pIdx = 0
                 while ($pIdx < count($m->params)) {
                     var $p = $m->params[$pIdx]
-                    $this->declaredVars[$p->name] = true
+                    $this->registerVar($p->name)
                     $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $p->name, "", "", "ptr"))
                     $this->currentBlock->addInstruction(new WIRInstruction("store", "", "%" .. $p->name .. "_param", "%" .. $p->name, "ptr"))
                     $pIdx = intval($pIdx) + 1
@@ -393,6 +463,8 @@ class WIRBuilder {
                 $this->regCounter = $savedReg
                 $this->labelCounter = $savedLabel
                 $this->declaredVars = $savedVars
+                $this->declaredVarNames = $savedVarNames
+                $this->varSlots = $savedVarSlots
                 
                 $i = intval($i) + 1
             }
@@ -401,7 +473,16 @@ class WIRBuilder {
             if (count($stmt->values) > 0) {
                 $retVal = $this->buildExpr($stmt->values[0])
             }
-            $this->currentBlock->addInstruction(new WIRInstruction("ret", "", $retVal, "", "ptr"))
+            // The top-level script function has an i64 ABI return type: its
+            // value becomes the process exit status. User functions return
+            // boxed Wolf values (ptr), so only unbox returns from this entry.
+            if ($this->currentFunc->name == "main") {
+                var $exitCode = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $exitCode, $retVal, "", "i64"))
+                $this->currentBlock->addInstruction(new WIRInstruction("ret", "", $exitCode, "", "i64"))
+            } else {
+                $this->currentBlock->addInstruction(new WIRInstruction("ret", "", $retVal, "", "ptr"))
+            }
         } else if ($stmt->type == "TryCatchStmt") {
             if ($stmt->tryBody != nil) {
                 $this->buildStmt($stmt->tryBody)
@@ -455,7 +536,7 @@ class WIRBuilder {
 
             // Also expose as user variable name
             var $userItemVar = "%" .. $stmt->valueVar
-            $this->declaredVars[$stmt->valueVar] = true
+            $this->registerVar($stmt->valueVar)
             $this->currentBlock->addInstruction(new WIRInstruction("alloca", $userItemVar, "", "", "ptr"))
             $this->currentBlock->addInstruction(new WIRInstruction("store", "", $elemReg, $userItemVar, "ptr"))
 
@@ -539,9 +620,23 @@ class WIRBuilder {
             $this->currentBlock->addInstruction(new WIRInstruction("const_string", $strReg, "\"" .. $expr->value .. "\"", "", "ptr"))
             return $strReg
         }
+        if ($expr->type == "ClosureExpr") {
+            return $this->buildClosureExpr($expr)
+        }
+        if ($expr->type == "EnumAccess") {
+            // Enum variants are represented by their names in the current
+            // compiler/runtime ABI (the Go emitter lowers EnumAccess to a
+            // string literal). Keeping the same representation is required
+            // for token-kind comparisons in the Wolf parser.
+            var $enumReg = $this->nextReg()
+            $this->currentBlock->addInstruction(new WIRInstruction("const_string", $enumReg, "\"" .. $expr->variant .. "\"", "", "ptr"))
+            return $enumReg
+        }
         if ($expr->type == "DollarIdent") {
             var $loadReg = $this->nextReg()
-            $this->currentBlock->addInstruction(new WIRInstruction("load", $loadReg, "%" .. $expr->name, "", "ptr"))
+            var $slot = "%" .. $expr->name
+            if ($this->varSlots[$expr->name] != nil) { $slot = $this->varSlots[$expr->name] }
+            $this->currentBlock->addInstruction(new WIRInstruction("load", $loadReg, $slot, "", "ptr"))
             return $loadReg
         }
         if ($expr->type == "BinaryExpr") {
@@ -556,15 +651,19 @@ class WIRBuilder {
                 }
                 if ($expr->left->type == "DollarIdent") {
                     if ($this->declaredVars[$expr->left->name] == nil) {
-                        $this->declaredVars[$expr->left->name] = true
-                        $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $expr->left->name, "", "", "ptr"))
+                        $this->registerVar($expr->left->name)
+                        $this->currentBlock->addInstruction(new WIRInstruction("alloca", $this->varSlots[$expr->left->name], "", "", "ptr"))
                     }
-                    $this->currentBlock->addInstruction(new WIRInstruction("store", "", $rightAssign, "%" .. $expr->left->name, "ptr"))
+                    $this->currentBlock->addInstruction(new WIRInstruction("store", "", $rightAssign, $this->varSlots[$expr->left->name], "ptr"))
                 } else if ($expr->left->type == "PropertyAccess") {
                     var $objReg = $this->buildExpr($expr->left->object)
                     var $strReg = $this->nextReg()
                     $this->currentBlock->addInstruction(new WIRInstruction("const_string", $strReg, "\"" .. $expr->left->property .. "\"", "", "ptr"))
                     $this->currentBlock->addInstruction(new WIRInstruction("set_property", "", $objReg, $strReg .. ", ptr " .. $rightAssign, "ptr"))
+                } else if ($expr->left->type == "IndexExpr") {
+                    var $objReg = $this->buildExpr($expr->left->object)
+                    var $indexReg = $this->buildExpr($expr->left->index)
+                    $this->currentBlock->addInstruction(new WIRInstruction("index_set", "", $objReg, "ptr " .. $indexReg .. ", ptr " .. $rightAssign, "ptr"))
                 }
                 return $rightAssign
             }
@@ -576,6 +675,24 @@ class WIRBuilder {
                 var $concatRes = $this->nextReg()
                 $this->currentBlock->addInstruction(new WIRInstruction("concat", $concatRes, $left, $right, "ptr"))
                 return $concatRes
+            }
+
+            // Logical operators consume truth values and produce boxed bools.
+            // Match the Go backend's eager evaluation semantics.
+            if ($expr->op == "&&" || $expr->op == "||") {
+                var $leftBool = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("boolval", $leftBool, $left, "", "i1"))
+                var $rightBool = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("boolval", $rightBool, $right, "", "i1"))
+                var $logicalOp = "and"
+                if ($expr->op == "||") { $logicalOp = "or" }
+                var $combined = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction($logicalOp, $combined, $leftBool, $rightBool, "i1"))
+                var $extended = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("zext_i1_i32", $extended, $combined, "", "i32"))
+                var $logicalRes = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_bool_i32", $logicalRes, $extended, "", "ptr"))
+                return $logicalRes
             }
 
             var $op = ""
@@ -661,6 +778,200 @@ class WIRBuilder {
             return ""
         }
         if ($expr->type == "CallExpr") {
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_http_serve") {
+                if (count($expr->args) != 2) {
+                    throw("wolf_http_serve expects a port and a top-level handler function")
+                }
+                if ($expr->args[1]->type != "Identifier") {
+                    throw("wolf_http_serve handler must be a top-level function name")
+                }
+                var $portBox = $this->buildExpr($expr->args[0])
+                var $portRaw = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $portRaw, $portBox, "", "i64"))
+
+                var $handlerName = $expr->args[1]->name
+                var $handlerIndex = 0
+                var $handlerFound = false
+                while ($handlerIndex < count($this->module->httpHandlers)) {
+                    if ($this->module->httpHandlers[$handlerIndex] == $handlerName) {
+                        $handlerFound = true
+                        $handlerIndex = count($this->module->httpHandlers)
+                    } else {
+                        $handlerIndex = intval($handlerIndex) + 1
+                    }
+                }
+                if (!$handlerFound) {
+                    Arrays::array_push($this->module->httpHandlers, $handlerName)
+                }
+                var $adapterName = "wolf_http_handler_" .. $handlerName
+                var $handlerClosure = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("closure_create", $handlerClosure, $adapterName, "0", "ptr"))
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_http_serve", "i64 " .. $portRaw .. ", ptr " .. $handlerClosure, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && ($expr->callee->name == "wolf_http_req_method" || $expr->callee->name == "wolf_http_req_path" || $expr->callee->name == "wolf_http_req_body")) {
+                if (count($expr->args) != 1) {
+                    throw($expr->callee->name .. " expects one request identifier")
+                }
+                var $requestBox = $this->buildExpr($expr->args[0])
+                var $requestID = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $requestID, $requestBox, "", "i64"))
+                var $requestResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $requestResult, $expr->callee->name, "i64 " .. $requestID, "ptr"))
+                return $requestResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_http_req_query") {
+                if (count($expr->args) != 2) {
+                    throw("wolf_http_req_query expects a request identifier and a key")
+                }
+                var $queryRequestBox = $this->buildExpr($expr->args[0])
+                var $queryRequestID = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $queryRequestID, $queryRequestBox, "", "i64"))
+                var $queryKey = $this->buildExpr($expr->args[1])
+                var $queryResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $queryResult, "wolf_http_req_query", "i64 " .. $queryRequestID .. ", ptr " .. $queryKey, "ptr"))
+                return $queryResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_http_res_status") {
+                if (count($expr->args) != 2) {
+                    throw("wolf_http_res_status expects a response identifier and a status code")
+                }
+                var $statusResponseBox = $this->buildExpr($expr->args[0])
+                var $statusResponseID = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $statusResponseID, $statusResponseBox, "", "i64"))
+                var $statusBox = $this->buildExpr($expr->args[1])
+                var $statusCode = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $statusCode, $statusBox, "", "i64"))
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_http_res_status", "i64 " .. $statusResponseID .. ", i64 " .. $statusCode, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_http_res_header") {
+                if (count($expr->args) != 3) {
+                    throw("wolf_http_res_header expects a response identifier, header name, and value")
+                }
+                var $headerResponseBox = $this->buildExpr($expr->args[0])
+                var $headerResponseID = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $headerResponseID, $headerResponseBox, "", "i64"))
+                var $headerName = $this->buildExpr($expr->args[1])
+                var $headerValue = $this->buildExpr($expr->args[2])
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_http_res_header", "i64 " .. $headerResponseID .. ", ptr " .. $headerName .. ", ptr " .. $headerValue, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_http_res_write") {
+                if (count($expr->args) != 2) {
+                    throw("wolf_http_res_write expects a response identifier and a body")
+                }
+                var $writeResponseBox = $this->buildExpr($expr->args[0])
+                var $writeResponseID = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $writeResponseID, $writeResponseBox, "", "i64"))
+                var $writeBody = $this->buildExpr($expr->args[1])
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_http_res_write", "i64 " .. $writeResponseID .. ", ptr " .. $writeBody, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_system_exit") {
+                var $exitArg = $this->buildExpr($expr->args[0])
+                var $exitCode = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $exitCode, $exitArg, "", "i64"))
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_system_exit", "i64 " .. $exitCode, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_system_exec") {
+                var $execArg = $this->buildExpr($expr->args[0])
+                var $execRaw = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $execRaw, "wolf_system_exec", "ptr " .. $execArg, "i64"))
+                var $execResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $execResult, $execRaw, "", "ptr"))
+                return $execResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_process_run") {
+                if (count($expr->args) != 2) {
+                    throw("wolf_process_run expects a program string and an argument array")
+                }
+                var $processProgram = $this->buildExpr($expr->args[0])
+                var $processArgs = $this->buildExpr($expr->args[1])
+                var $processResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $processResult, "wolf_process_run", "ptr " .. $processProgram .. ", ptr " .. $processArgs, "ptr"))
+                return $processResult
+            }
+            if ($expr->callee->type == "Identifier" && ($expr->callee->name == "wolf_file_write" || $expr->callee->name == "wolf_file_delete" || $expr->callee->name == "wolf_dir_exists" || $expr->callee->name == "wolf_file_exists")) {
+                var $abiArgs = ""
+                var $abiCount = count($expr->args)
+                var $abiIdx = 0
+                while ($abiIdx < $abiCount) {
+                    var $abiArg = $this->buildExpr($expr->args[$abiIdx])
+                    if ($abiIdx > 0) { $abiArgs = $abiArgs .. ", " }
+                    $abiArgs = $abiArgs .. "ptr " .. $abiArg
+                    $abiIdx = intval($abiIdx) + 1
+                }
+                var $abiRaw = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $abiRaw, $expr->callee->name, $abiArgs, "i32"))
+                var $abiWide = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("zext_i32_i64", $abiWide, $abiRaw, "", "i64"))
+                var $abiResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $abiResult, $abiWide, "", "ptr"))
+                return $abiResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "substr") {
+                var $substrValue = $this->buildExpr($expr->args[0])
+                var $substrStartBoxed = $this->buildExpr($expr->args[1])
+                var $substrStart = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $substrStart, $substrStartBoxed, "", "i64"))
+                var $substrLenBoxed = $this->buildExpr($expr->args[2])
+                var $substrLen = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $substrLen, $substrLenBoxed, "", "i64"))
+                var $substrResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $substrResult, "wolf_substr", "ptr " .. $substrValue .. ", i64 " .. $substrStart .. ", i64 " .. $substrLen, "ptr"))
+                return $substrResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_argc") {
+                var $argcRaw = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $argcRaw, "wolf_argc", "", "i64"))
+                var $argcBoxed = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $argcBoxed, $argcRaw, "", "ptr"))
+                return $argcBoxed
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "wolf_argv") {
+                var $argvArg = $this->buildExpr($expr->args[0])
+                var $argvIndex = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $argvIndex, $argvArg, "", "i64"))
+                var $argvResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $argvResult, "wolf_argv", "i64 " .. $argvIndex, "ptr"))
+                return $argvResult
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "throw") {
+                var $throwArg = $this->buildExpr($expr->args[0])
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_throw", "ptr " .. $throwArg, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "error") {
+                var $errorArg = $this->buildExpr($expr->args[0])
+                $this->currentBlock->addInstruction(new WIRInstruction("call", "", "wolf_throw", "ptr " .. $errorArg, "void"))
+                return "nil"
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "count") {
+                var $countArg = $this->buildExpr($expr->args[0])
+                var $rawCount = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $rawCount, "wolf_array_length", "ptr " .. $countArg, "i64"))
+                var $boxedCount = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $boxedCount, $rawCount, "", "ptr"))
+                return $boxedCount
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "intval") {
+                var $intArg = $this->buildExpr($expr->args[0])
+                var $rawInt = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $rawInt, $intArg, "", "i64"))
+                var $boxedInt = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $boxedInt, $rawInt, "", "ptr"))
+                return $boxedInt
+            }
+            if ($expr->callee->type == "Identifier" && $expr->callee->name == "strval") {
+                var $stringArg = $this->buildExpr($expr->args[0])
+                var $rawStringInt = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("intval", $rawStringInt, $stringArg, "", "i64"))
+                var $stringResult = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call", $stringResult, "wolf_strval", "i64 " .. $rawStringInt, "ptr"))
+                return $stringResult
+            }
             if ($expr->callee->type == "Identifier" && $expr->callee->name == "int_to_string") {
                 var $argVal = $this->buildExpr($expr->args[0])
                 var $unboxed = $this->nextReg()
@@ -668,6 +979,22 @@ class WIRBuilder {
                 var $res = $this->nextReg()
                 $this->currentBlock->addInstruction(new WIRInstruction("call", $res, "int_to_string", "i64 " .. $unboxed, "ptr"))
                 return $res
+            }
+
+            if ($expr->callee->type == "DollarIdent") {
+                var $closure = $this->buildExpr($expr->callee)
+                var $fnPtr = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("closure_get_fn", $fnPtr, $closure, "", "ptr"))
+                var $indirectArgs = "ptr " .. $closure
+                var $argIdx = 0
+                while ($argIdx < count($expr->args)) {
+                    var $argVal = $this->buildExpr($expr->args[$argIdx])
+                    $indirectArgs = $indirectArgs .. ", ptr " .. $argVal
+                    $argIdx = intval($argIdx) + 1
+                }
+                var $indirectRes = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("call_indirect", $indirectRes, $fnPtr, $indirectArgs, "ptr"))
+                return $indirectRes
             }
             
             var $argsList = ""
@@ -684,8 +1011,6 @@ class WIRBuilder {
                 $calleeName = $expr->callee->name
                 if ($calleeName == "main") {
                     $calleeName = "wolf_main"
-                } else if ($calleeName == "error") {
-                    $calleeName = "wolf_error"
                 } else if ($calleeName == "strtoupper") {
                     $calleeName = "wolf_strtoupper"
                 } else if ($calleeName == "strtolower") {
@@ -717,8 +1042,6 @@ class WIRBuilder {
                 $calleeName = $expr->callee->name
                 if ($calleeName == "main") {
                     $calleeName = "wolf_main"
-                } else if ($calleeName == "error") {
-                    $calleeName = "wolf_error"
                 } else if ($calleeName == "strtoupper") {
                     $calleeName = "wolf_strtoupper"
                 } else if ($calleeName == "strtolower") {
@@ -774,17 +1097,45 @@ class WIRBuilder {
             return $res
         }
         if ($expr->type == "StaticCall") {
+            if ($expr->className == "Arrays" && $expr->method == "array_push") {
+                var $arrayArg = $this->buildExpr($expr->args[0])
+                var $valueArg = $this->buildExpr($expr->args[1])
+                $this->currentBlock->addInstruction(new WIRInstruction("array_push", "", $arrayArg, $valueArg, "ptr"))
+                return "nil"
+            }
             var $argsList = ""
             var $i = 0
+            var $isStringCall = $expr->className == "Strings" || $expr->className == "Wolf_Strings"
             while ($i < count($expr->args)) {
                 var $argVal = $this->buildExpr($expr->args[$i])
+                var $argType = "ptr"
+                if ($isStringCall && ($expr->method == "Substring" || $expr->method == "SubString") && $i > 0) {
+                    var $unboxed = $this->nextReg()
+                    $this->currentBlock->addInstruction(new WIRInstruction("intval", $unboxed, $argVal, "", "i64"))
+                    $argVal = $unboxed
+                    $argType = "i64"
+                } else if ($isStringCall && $expr->method == "CharCodeAt" && $i == 1) {
+                    var $unboxed = $this->nextReg()
+                    $this->currentBlock->addInstruction(new WIRInstruction("intval", $unboxed, $argVal, "", "i64"))
+                    $argVal = $unboxed
+                    $argType = "i64"
+                }
                 if ($i > 0) { $argsList = $argsList .. ", " }
-                $argsList = $argsList .. "ptr " .. $argVal
+                $argsList = $argsList .. $argType .. " " .. $argVal
                 $i = intval($i) + 1
             }
             var $res = $this->nextReg()
             var $calleeName = $expr->className .. "_" .. $expr->method
-            $this->currentBlock->addInstruction(new WIRInstruction("call", $res, $calleeName, $argsList, "ptr"))
+            var $returnType = "ptr"
+            if ($calleeName == "Strings_Length" || $calleeName == "Strings_CharCodeAt") {
+                $returnType = "i64"
+            }
+            $this->currentBlock->addInstruction(new WIRInstruction("call", $res, $calleeName, $argsList, $returnType))
+            if ($returnType == "i64") {
+                var $boxedRes = $this->nextReg()
+                $this->currentBlock->addInstruction(new WIRInstruction("box_int", $boxedRes, $res, "", "ptr"))
+                return $boxedRes
+            }
             return $res
         }
         if ($expr->type == "PropertyAccess") {
@@ -912,11 +1263,13 @@ class WIRBuilder {
         }
         if ($expr->type == "BoolLiteral") {
             var $boolRaw = $this->nextReg()
+            var $boolI32 = $this->nextReg()
             var $res = $this->nextReg()
             var $val = "0"
             if ($expr->value) { $val = "1" }
             $this->currentBlock->addInstruction(new WIRInstruction("const_bool", $boolRaw, $val, "", "i1"))
-            $this->currentBlock->addInstruction(new WIRInstruction("box_bool", $res, $boolRaw, "", "ptr"))
+            $this->currentBlock->addInstruction(new WIRInstruction("zext_i1_i32", $boolI32, $boolRaw, "", "i32"))
+            $this->currentBlock->addInstruction(new WIRInstruction("box_bool_i32", $res, $boolI32, "", "ptr"))
             return $res
         }
         if ($expr->type == "NilLiteral") {
@@ -925,6 +1278,125 @@ class WIRBuilder {
         }
         // Default: return null for unhandled expressions
         return "null"
+    }
+
+    public func registerVar($name) {
+        if ($this->declaredVars[$name] == nil) {
+            $this->declaredVars[$name] = true
+            Arrays::array_push($this->declaredVarNames, $name)
+        }
+        if ($this->varSlots[$name] == nil) {
+            $this->varSlots[$name] = "%" .. $name
+        }
+    }
+
+    public func buildClosureExpr($expr) {
+        var $closureName = "wolf_closure_" .. $this->closureCounter
+        $this->closureCounter = intval($this->closureCounter) + 1
+        var $savedFunc = $this->currentFunc
+        var $savedBlock = $this->currentBlock
+        var $savedReg = $this->regCounter
+        var $savedLabel = $this->labelCounter
+        var $savedVars = $this->declaredVars
+        var $savedVarNames = $this->declaredVarNames
+        var $savedVarSlots = $this->varSlots
+        var $savedClasses = $this->varClass
+        var $captureNames = []
+        var $captureIdx = 0
+        while ($captureIdx < count($savedVarNames)) {
+            var $candidate = $savedVarNames[$captureIdx]
+            var $isParameter = false
+            var $paramIdx = 0
+            while ($paramIdx < count($expr->params)) {
+                if ($expr->params[$paramIdx]->name == $candidate) { $isParameter = true }
+                $paramIdx = intval($paramIdx) + 1
+            }
+            if (!$isParameter) { Arrays::array_push($captureNames, $candidate) }
+            $captureIdx = intval($captureIdx) + 1
+        }
+        // Captured cells may outlive the function that created this closure.
+        // Promote their stack slots into request-lifetime runtime allocations
+        // before generating the lifted function and environment.
+        var $slotIdx = 0
+        while ($slotIdx < count($captureNames)) {
+            var $captureSlotName = $captureNames[$slotIdx]
+            var $captureSlotPtr = "%" .. $captureSlotName
+            if ($savedVarSlots[$captureSlotName] != nil) { $captureSlotPtr = $savedVarSlots[$captureSlotName] }
+            var $blockIdx = 0
+            while ($blockIdx < count($savedFunc->blocks)) {
+                var $savedBlockInsts = $savedFunc->blocks[$blockIdx]->instructions
+                var $instIdx = 0
+                while ($instIdx < count($savedBlockInsts)) {
+                    var $savedInst = $savedBlockInsts[$instIdx]
+                    if ($savedInst->opcode == "alloca" && $savedInst->dest == $captureSlotPtr) {
+                        $savedInst->opcode = "heap_alloca"
+                    }
+                    $instIdx = intval($instIdx) + 1
+                }
+                $blockIdx = intval($blockIdx) + 1
+            }
+            $slotIdx = intval($slotIdx) + 1
+        }
+        var $params = ["ptr %__env_closure_param"]
+        var $i = 0
+        while ($i < count($expr->params)) {
+            Arrays::array_push($params, "ptr %" .. $expr->params[$i]->name .. "_param")
+            $i = intval($i) + 1
+        }
+        $this->regCounter = "0"
+        $this->labelCounter = "0"
+        $this->declaredVars = {}
+        $this->declaredVarNames = []
+        $this->varSlots = {}
+        $this->varClass = {}
+        $this->currentFunc = new WIRFunction($closureName, $params, "ptr")
+        $this->currentBlock = new WIRBlock("entry")
+        $this->currentFunc->addBlock($this->currentBlock)
+        $i = 0
+        while ($i < count($captureNames)) {
+            var $captureEnv = $this->nextReg()
+            $this->currentBlock->addInstruction(new WIRInstruction("closure_get_env", $captureEnv, "%__env_closure_param", "" .. $i, "ptr"))
+            $this->registerVar($captureNames[$i])
+            $this->varSlots[$captureNames[$i]] = $captureEnv
+            $i = intval($i) + 1
+        }
+        $i = 0
+        while ($i < count($expr->params)) {
+            var $paramName = $expr->params[$i]->name
+            $this->registerVar($paramName)
+            $this->currentBlock->addInstruction(new WIRInstruction("alloca", "%" .. $paramName, "", "", "ptr"))
+            $this->currentBlock->addInstruction(new WIRInstruction("store", "", "%" .. $paramName .. "_param", "%" .. $paramName, "ptr"))
+            $i = intval($i) + 1
+        }
+        if ($expr->arrowExpr != nil) {
+            var $closureResult = $this->buildExpr($expr->arrowExpr)
+            $this->currentBlock->addInstruction(new WIRInstruction("ret", "", $closureResult, "", "ptr"))
+        } else if ($expr->body != nil) {
+            $this->buildStmt($expr->body)
+            $this->currentBlock->addInstruction(new WIRInstruction("ret", "", "null", "", "ptr"))
+        } else {
+            $this->currentBlock->addInstruction(new WIRInstruction("ret", "", "null", "", "ptr"))
+        }
+        $this->module->addFunction($this->currentFunc)
+        $this->currentFunc = $savedFunc
+        $this->currentBlock = $savedBlock
+        $this->regCounter = $savedReg
+        $this->labelCounter = $savedLabel
+        $this->declaredVars = $savedVars
+        $this->declaredVarNames = $savedVarNames
+        $this->varSlots = $savedVarSlots
+        $this->varClass = $savedClasses
+        var $closureReg = $this->nextReg()
+        $this->currentBlock->addInstruction(new WIRInstruction("closure_create", $closureReg, $closureName, "" .. count($captureNames), "ptr"))
+        $captureIdx = 0
+        while ($captureIdx < count($captureNames)) {
+            var $captureName = $captureNames[$captureIdx]
+            var $captureSlot = "%" .. $captureName
+            if ($savedVarSlots[$captureName] != nil) { $captureSlot = $savedVarSlots[$captureName] }
+            $this->currentBlock->addInstruction(new WIRInstruction("closure_set_env", "", $closureReg, "i64 " .. $captureIdx .. ", ptr " .. $captureSlot, "ptr"))
+            $captureIdx = intval($captureIdx) + 1
+        }
+        return $closureReg
     }
 
     public func optimizeModule() {
@@ -937,9 +1409,7 @@ class WIRBuilder {
             while ($j < count($blocks)) {
                 var $b = $blocks[$j]
                 
-                $this->optBoxingElim($b)
-                $this->optConcatFusion($b)
-                $this->optDeadInstElim($b)
+                // Inline optimizations moved to Optimizer.wolf
                 
                 $j = intval($j) + 1
             }

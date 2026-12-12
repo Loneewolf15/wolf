@@ -37,6 +37,8 @@ type LLVMEmitter struct {
 	closureDefs     strings.Builder   // top-level closure definitions to emit before main
 	errHandlerStack []string          // stack of %catch_block labels for error unwinding
 	Errors          []string          // non-fatal compiler diagnostics during IR emission
+	Warnings        []string          // compiler warnings (e.g. N+1 queries)
+	inLoopDepth     int               // tracks loop depth for N+1 query detection
 	RequiresCurl    bool              // flag if outbound HTTP features are used
 	RequiresRedis   bool              // flag if Redis features are used
 	Shared          bool              // if true, emit wolf_app_main instead of main
@@ -91,6 +93,10 @@ func (e *LLVMEmitter) registerStdlib() {
 	e.funcSigs["wolf_strings_length"] = &ir.Function{Name: "wolf_strings_length", ReturnTypes: []string{"i64"}, Params: []*ir.Param{{Type: "ptr"}}}
 	e.funcSigs["wolf_strings_substring"] = &ir.Function{Name: "wolf_strings_substring", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "i64"}, {Type: "i64"}}}
 	e.funcSigs["wolf_strings_charcode_at"] = &ir.Function{Name: "wolf_strings_charcode_at", ReturnTypes: []string{"i64"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "i64"}}}
+	e.funcSigs["wolf_int_gte"] = &ir.Function{Name: "wolf_int_gte", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "ptr"}}}
+	e.funcSigs["wolf_is_ascii_digit"] = &ir.Function{Name: "wolf_is_ascii_digit", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}}}
+	e.funcSigs["wolf_is_ascii_alpha"] = &ir.Function{Name: "wolf_is_ascii_alpha", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}}}
+	e.funcSigs["wolf_token_type_eq"] = &ir.Function{Name: "wolf_token_type_eq", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "ptr"}}}
 	// Database
 	e.funcSigs["wolf_db_connect"] = &ir.Function{Name: "wolf_db_connect", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "ptr"}, {Type: "ptr"}, {Type: "ptr"}}}
 	e.funcSigs["wolf_db_prepare"] = &ir.Function{Name: "wolf_db_prepare", ReturnTypes: []string{"ptr"}, Params: []*ir.Param{{Type: "ptr"}, {Type: "ptr"}}}
@@ -357,7 +363,12 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 		// exists but was never called explicitly (no InitStmts).
 
 		e.varTypes = oldVarTypes
-		e.writelnIndent("ret i32 0")
+		// A terminal top-level return already emitted the process result. Adding
+		// the default return after it would leave a second LLVM terminator in the
+		// same block.
+		if !initStatementsEndWithReturn(program.InitStmts) {
+			e.writelnIndent("ret i32 0")
+		}
 		e.indent--
 		e.writeln("}")
 	} else if fn, hasFuncMain := e.funcSigs["main"]; hasFuncMain {
@@ -367,6 +378,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 		e.writeln("entry:")
 		e.indent++
 		e.writelnIndent("call void @wolf_init_args(i32 %argc, ptr %argv)")
+		e.writelnIndent("call void @wolf_req_arena_init()")
 
 		retType := "void"
 		if len(fn.ReturnTypes) > 0 {
@@ -485,6 +497,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare double @wolf_math_round(double, i64)")
 	e.writeln("declare double @wolf_math_fmod(double, double)")
 	e.writeln("declare double @wolf_math_pi()")
+	e.writeln("declare ptr @wolf_str_split(ptr, ptr)")
 	e.writeln("declare ptr @wolf_number_format(double, i64, ptr, ptr)")
 	e.writeln("declare i64 @wolf_strings_length(ptr)")
 	e.writeln("declare i64 @wolf_strings_charcode_at(ptr, i64)")
@@ -530,6 +543,12 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare void @wolf_closure_set_env(ptr, i64, ptr)")
 	e.writeln("declare ptr @wolf_closure_get_env(ptr, i64)")
 	e.writeln("declare ptr @wolf_closure_get_fn(ptr)")
+	e.writeln("")
+
+	e.writeln("; --- Pub/Sub & Cron Scheduler ---")
+	e.writeln("declare void @wolf_publish(ptr, ptr)")
+	e.writeln("declare void @wolf_subscribe(ptr, ptr)")
+	e.writeln("declare void @wolf_cron_schedule(ptr, ptr)")
 	e.writeln("")
 
 	e.writeln("; --- Phase 1 Stdlib: Strings ---")
@@ -600,6 +619,10 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 
 	e.writeln("; --- Type Casting ---")
 	e.writeln("declare i64 @wolf_intval(ptr)")
+	e.writeln("declare ptr @wolf_int_gte(ptr, ptr)")
+	e.writeln("declare ptr @wolf_is_ascii_digit(ptr)")
+	e.writeln("declare ptr @wolf_is_ascii_alpha(ptr)")
+	e.writeln("declare ptr @wolf_token_type_eq(ptr, ptr)")
 	e.writeln("declare double @wolf_floatval(ptr)")
 	e.writeln("declare ptr @wolf_strval(i64)")
 	e.writeln("declare i1 @wolf_boolval(ptr)")
@@ -638,6 +661,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("; --- Security & Crypto ---")
 	e.writeln("declare ptr @wolf_md5(ptr)")
 	e.writeln("declare ptr @wolf_sha256(ptr)")
+	e.writeln("declare ptr @wolf_file_sha256(ptr)")
 	e.writeln("declare ptr @wolf_sha512(ptr)")
 	e.writeln("declare ptr @wolf_hash(ptr, ptr)")
 	e.writeln("declare ptr @wolf_hash_hmac(ptr, ptr, ptr)")
@@ -763,6 +787,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare i1 @wolf_file_exists(ptr)")
 	e.writeln("declare ptr @wolf_file_read(ptr)")
 	e.writeln("declare i1 @wolf_file_write(ptr, ptr)")
+	e.writeln("declare ptr @wolf_file_write_hex(ptr, ptr)")
 	e.writeln("declare i1 @wolf_file_append(ptr, ptr)")
 	e.writeln("declare i1 @wolf_file_delete(ptr)")
 	e.writeln("declare i64 @wolf_file_size(ptr)")
@@ -771,9 +796,11 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare ptr @wolf_file_dirname(ptr)")
 	e.writeln("declare i1 @wolf_dir_exists(ptr)")
 	// STDLIB-07: File System Extensions
-	e.writeln("declare i1 @wolf_file_copy(ptr, ptr)")
+	e.writeln("declare i32 @wolf_file_copy(ptr, ptr)")
 	e.writeln("declare i1 @wolf_file_move(ptr, ptr)")
-	e.writeln("declare i1 @wolf_dir_create(ptr)")
+	e.writeln("declare i32 @wolf_dir_create(ptr)")
+	e.writeln("declare i32 @wolf_path_is_absolute(ptr)")
+	e.writeln("declare ptr @wolf_host_target()")
 	e.writeln("declare ptr @wolf_path_join(ptr, ptr)")
 	e.writeln("declare ptr @wolf_path_dir(ptr)")
 	e.writeln("declare ptr @wolf_scan_dir(ptr)")
@@ -781,6 +808,10 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare ptr @wolf_sys_getenv(ptr)")
 	e.writeln("declare ptr @wolf_os_exec(ptr)")
 	e.writeln("declare i64 @wolf_system_exec(ptr)")
+	e.writeln("declare ptr @wolf_process_run(ptr, ptr)")
+	e.writeln("declare ptr @wolf_file_replace(ptr, ptr)")
+	e.writeln("declare ptr @wolf_dir_remove_empty(ptr)")
+	e.writeln("declare ptr @wolf_build_temp_dir(ptr)")
 	e.writeln("")
 
 	e.writeln("; --- Phase 3: Utilities ---")
@@ -840,6 +871,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare ptr @wolf_array_get(ptr, i64)")
 	e.writeln("declare i64 @wolf_array_length(ptr)")
 	e.writeln("declare ptr @wolf_map_create()")
+	e.writeln("declare void @wolf_index_set(ptr, ptr, ptr)")
 	e.writeln("declare void @wolf_map_set(ptr, ptr, ptr)")
 	e.writeln("declare void @wolf_map_set_int(ptr, ptr, i64)")
 	e.writeln("declare void @wolf_map_set_float(ptr, ptr, double)")
@@ -882,6 +914,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare void @wolf_init_args(i32, ptr)")
 	e.writeln("declare i64 @wolf_argc()")
 	e.writeln("declare ptr @wolf_argv(i64)")
+	e.writeln("declare void @wolf_req_arena_init()")
 	e.writeln("")
 
 	e.writeln("; --- Sanitization ---")
@@ -941,6 +974,14 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.buf.WriteString(bodyStr)
 
 	return e.buf.String()
+}
+
+func initStatementsEndWithReturn(stmts []ir.Stmt) bool {
+	if len(stmts) == 0 {
+		return false
+	}
+	_, ok := stmts[len(stmts)-1].(*ir.ReturnStmt)
+	return ok
 }
 
 // ========== Function Emission ==========
@@ -1318,6 +1359,8 @@ func (e *LLVMEmitter) emitStmt(stmt ir.Stmt) {
 		e.emitWaitAll(s)
 	case *ir.TraceStmt:
 		e.emitTrace(s)
+	case *ir.CronStmt:
+		e.emitCron(s)
 	case *ir.MLBlockStmt:
 		e.emitMLBlock(s)
 	case *ir.RawStmt:
@@ -1372,6 +1415,16 @@ func (e *LLVMEmitter) emitSpawn(s *ir.SpawnStmt) {
 	// Invoke WolfScheduler spawn API
 	// e.g. call void @wolf_spawn_task(ptr @closureName)
 	e.writelnIndent(fmt.Sprintf("call void @wolf_spawn_task(ptr %s)", closureName))
+}
+
+func (e *LLVMEmitter) emitCron(s *ir.CronStmt) {
+	closureReg := e.emitFuncLit(&ir.FuncLit{
+		Params:      []*ir.Param{},
+		ReturnTypes: []string{},
+		Body:        s.Body,
+	})
+	schedConst := e.addStringConst(s.Schedule)
+	e.writelnIndent(fmt.Sprintf("call void @wolf_cron_schedule(ptr %s, ptr %s)", schedConst, closureReg))
 }
 
 func (e *LLVMEmitter) emitWaitAll(s *ir.WaitAllStmt) {
@@ -1562,12 +1615,16 @@ func (e *LLVMEmitter) emitAssign(s *ir.AssignStmt) {
 		objVal := e.emitExpr(target.Object, "ptr")
 		idxType := e.inferExprType(target.Index)
 		idxVal := e.emitExpr(target.Index, idxType)
-		if idxType != "ptr" {
+		if idxType == "i64" {
+			boxedIdx := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = call ptr @wolf_val_int(i64 %s)", boxedIdx, idxVal))
+			idxVal = boxedIdx
+		} else if idxType != "ptr" {
 			stringPtr := e.emitArgAsString(target.Index)
 			idxVal = stringPtr
 		}
 		valVal := e.emitArgAsString(s.Value)
-		e.writelnIndent(fmt.Sprintf("call void @wolf_map_set(ptr %s, ptr %s, ptr %s)", objVal, idxVal, valVal))
+		e.writelnIndent(fmt.Sprintf("call void @wolf_index_set(ptr %s, ptr %s, ptr %s)", objVal, idxVal, valVal))
 	default:
 		e.writelnIndent(fmt.Sprintf("; TODO: complex assignment target %T", s.Target))
 	}
@@ -1828,6 +1885,23 @@ func (e *LLVMEmitter) emitReturn(s *ir.ReturnStmt) {
 			e.writelnIndent(fmt.Sprintf("%s = zext i1 %s to i64", casted, val))
 			val = casted
 			llType = "i64"
+		} else if e.currentRetType == "i32" && llType == "i64" {
+			casted := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = trunc i64 %s to i32", casted, val))
+			val = casted
+			llType = "i32"
+		} else if e.currentRetType == "i32" && llType == "i1" {
+			casted := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = zext i1 %s to i32", casted, val))
+			val = casted
+			llType = "i32"
+		} else if e.currentRetType == "i32" && llType == "ptr" {
+			intValue := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = call i64 @wolf_intval(ptr %s)", intValue, val))
+			casted := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = trunc i64 %s to i32", casted, intValue))
+			val = casted
+			llType = "i32"
 		} else if e.currentRetType == "double" && llType == "ptr" {
 			casted := e.nextLocal()
 			e.writelnIndent(fmt.Sprintf("%s = call double @wolf_floatval(ptr %s)", casted, val))
@@ -1977,9 +2051,11 @@ func (e *LLVMEmitter) emitFor(s *ir.ForStmt) {
 	e.writeln(fmt.Sprintf("%s:", bodyLabel))
 	// FIX: CPU Preemption checkpoint inside for loop body
 	e.writelnIndent("call void @wolf_thread_yield()")
+	e.inLoopDepth++
 	for _, stmt := range s.Body {
 		e.emitStmt(stmt)
 	}
+	e.inLoopDepth--
 	e.writelnIndent(fmt.Sprintf("br label %%%s", updateLabel))
 
 	// Update
@@ -2035,9 +2111,11 @@ func (e *LLVMEmitter) emitRange(s *ir.RangeStmt) {
 		e.writelnIndent(fmt.Sprintf("store i64 %s, ptr %%%s", idxVal, s.Key))
 	}
 
+	e.inLoopDepth++
 	for _, stmt := range s.Body {
 		e.emitStmt(stmt)
 	}
+	e.inLoopDepth--
 
 	// Update loop counter
 	nextIdx := e.nextLocal()
@@ -2130,6 +2208,63 @@ func (e *LLVMEmitter) emitExpr(expr ir.Expr, expectedType string) string {
 		byteLen := len(ex.Value) + 1
 		e.writelnIndent(fmt.Sprintf("%s = getelementptr [%d x i8], ptr %s, i64 0, i64 0", reg, byteLen, label))
 		return reg
+	case *ir.SafeBlockExpr:
+		resAlloc := e.nextLocal()
+		typ := expectedType
+		if typ == "" {
+			typ = "ptr"
+		}
+		e.writelnIndent(fmt.Sprintf("%s = alloca %s", resAlloc, typ))
+
+		e.writelnIndent("call void @wolf_clear_error()")
+
+		catchLabel := e.nextLabel("safe_catch")
+		doneLabel := e.nextLabel("safe_done")
+		safeStartLabel := e.nextLabel("safe_start")
+
+		e.writelnIndent(fmt.Sprintf("br label %%%s", safeStartLabel))
+		e.writeln("")
+		e.writeln(fmt.Sprintf("%s:", safeStartLabel))
+
+		e.errHandlerStack = append(e.errHandlerStack, catchLabel)
+
+		val := e.emitExpr(ex.Expr, typ)
+		e.writelnIndent(fmt.Sprintf("store %s %s, ptr %s", typ, val, resAlloc))
+
+		e.errHandlerStack = e.errHandlerStack[:len(e.errHandlerStack)-1]
+		e.writelnIndent(fmt.Sprintf("br label %%%s", doneLabel))
+
+		// Catch block
+		e.writeln("")
+		e.writeln(fmt.Sprintf("%s:", catchLabel))
+		e.indent++
+		// The error value is returned as "false".
+		var falseVal string
+		if typ == "ptr" {
+			falseLabel := e.addStringConst("false")
+			falseVal = e.nextLocal()
+			// length of "false" is 5, plus null terminator = 6
+			e.writelnIndent(fmt.Sprintf("%s = getelementptr [6 x i8], ptr %s, i64 0, i64 0", falseVal, falseLabel))
+		} else if typ == "i1" || typ == "i32" || typ == "i64" {
+			falseVal = "0"
+		} else if typ == "double" {
+			falseVal = "0.0"
+		} else {
+			falseVal = "null"
+		}
+
+		e.writelnIndent(fmt.Sprintf("store %s %s, ptr %s", typ, falseVal, resAlloc))
+		e.writelnIndent(fmt.Sprintf("br label %%%s", doneLabel))
+		e.indent--
+
+		e.writeln("")
+		e.writeln(fmt.Sprintf("%s:", doneLabel))
+
+		resLoad := e.nextLocal()
+		e.writelnIndent(fmt.Sprintf("%s = load %s, ptr %s", resLoad, typ, resAlloc))
+
+		return resLoad
+
 	case *ir.Ident:
 		// Check if it's a known function (function pointer)
 		if fnSig, isFunc := e.funcSigs[ex.Name]; isFunc {
@@ -2454,16 +2589,22 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 			e.writelnIndent(fmt.Sprintf("%s = frem double %s, %s", reg, left, right))
 		case "==":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp oeq double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "!=":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp one double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "<":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp olt double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case ">":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp ogt double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "<=":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp ole double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case ">=":
 			e.writelnIndent(fmt.Sprintf("%s = fcmp oge double %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		default:
 			e.writelnIndent(fmt.Sprintf("; unknown binary op for double: %s", ex.Op))
 			return "0.0"
@@ -2478,6 +2619,7 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 				e.writelnIndent(fmt.Sprintf("%s = call i64 @wolf_strcmp(ptr %s, ptr %s)", cmpReg, left, right))
 				e.writelnIndent(fmt.Sprintf("%s = icmp eq i64 %s, 0", reg, cmpReg))
 			}
+			e.emittedTypes[reg] = "i1"
 		case "!=":
 			if left == "null" || right == "null" {
 				e.writelnIndent(fmt.Sprintf("%s = icmp ne ptr %s, %s", reg, left, right))
@@ -2486,6 +2628,7 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 				e.writelnIndent(fmt.Sprintf("%s = call i64 @wolf_strcmp(ptr %s, ptr %s)", cmpReg, left, right))
 				e.writelnIndent(fmt.Sprintf("%s = icmp ne i64 %s, 0", reg, cmpReg))
 			}
+			e.emittedTypes[reg] = "i1"
 		default:
 			// For numeric comparisons and math on ptr, coerce both sides to i64 via wolf_intval
 			if ex.Op == ">" || ex.Op == "<" || ex.Op == ">=" || ex.Op == "<=" || ex.Op == "-" || ex.Op == "*" || ex.Op == "/" || ex.Op == "%" {
@@ -2496,12 +2639,16 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 				switch ex.Op {
 				case ">":
 					e.writelnIndent(fmt.Sprintf("%s = icmp sgt i64 %s, %s", reg, leftI, rightI))
+					e.emittedTypes[reg] = "i1"
 				case "<":
 					e.writelnIndent(fmt.Sprintf("%s = icmp slt i64 %s, %s", reg, leftI, rightI))
+					e.emittedTypes[reg] = "i1"
 				case ">=":
 					e.writelnIndent(fmt.Sprintf("%s = icmp sge i64 %s, %s", reg, leftI, rightI))
+					e.emittedTypes[reg] = "i1"
 				case "<=":
 					e.writelnIndent(fmt.Sprintf("%s = icmp sle i64 %s, %s", reg, leftI, rightI))
+					e.emittedTypes[reg] = "i1"
 				case "-":
 					e.writelnIndent(fmt.Sprintf("%s = sub i64 %s, %s", reg, leftI, rightI))
 				case "*":
@@ -2520,12 +2667,16 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 		switch ex.Op {
 		case "&&":
 			e.writelnIndent(fmt.Sprintf("%s = and i1 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "||":
 			e.writelnIndent(fmt.Sprintf("%s = or i1 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "==":
 			e.writelnIndent(fmt.Sprintf("%s = icmp eq i1 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "!=":
 			e.writelnIndent(fmt.Sprintf("%s = icmp ne i1 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		default:
 			e.writelnIndent(fmt.Sprintf("; unknown binary op for i1: %s", ex.Op))
 			return "0"
@@ -2545,16 +2696,22 @@ func (e *LLVMEmitter) emitBinaryExpr(ex *ir.BinaryExpr, expectedType string) str
 			e.writelnIndent(fmt.Sprintf("%s = srem i64 %s, %s", reg, left, right))
 		case "==":
 			e.writelnIndent(fmt.Sprintf("%s = icmp eq i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "!=":
 			e.writelnIndent(fmt.Sprintf("%s = icmp ne i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "<":
 			e.writelnIndent(fmt.Sprintf("%s = icmp slt i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case ">":
 			e.writelnIndent(fmt.Sprintf("%s = icmp sgt i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case "<=":
 			e.writelnIndent(fmt.Sprintf("%s = icmp sle i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		case ">=":
 			e.writelnIndent(fmt.Sprintf("%s = icmp sge i64 %s, %s", reg, left, right))
+			e.emittedTypes[reg] = "i1"
 		default:
 			e.writelnIndent(fmt.Sprintf("; unknown binary op for i64: %s", ex.Op))
 			return "0"
@@ -2632,6 +2789,7 @@ func (e *LLVMEmitter) emitCallExpr(call *ir.CallExpr) string {
 		}
 		reg := e.nextLocal()
 		e.writelnIndent(fmt.Sprintf("%s = call ptr %s(%s)", reg, fnReg, strings.Join(args, ", ")))
+		e.checkErrorPropagate()
 		e.emittedTypes[reg] = "ptr"
 		return reg
 	}
@@ -2686,6 +2844,10 @@ func (e *LLVMEmitter) emitCallExpr(call *ir.CallExpr) string {
 			calleeName = "wolf_session_get"
 		case "session_end":
 			calleeName = "wolf_session_end"
+		case "publish":
+			calleeName = "wolf_publish"
+		case "subscribe":
+			calleeName = "wolf_subscribe"
 		case "define":
 			calleeName = "wolf_define"
 		case "defined":
@@ -3928,6 +4090,7 @@ var methodDispatch = map[string]struct {
 	retType string
 }{
 	// Query Builder methods
+	"builder":  {"wolf_qb_create", "ptr"},
 	"with":     {"wolf_qb_with", "ptr"},
 	"where":    {"wolf_qb_where", "ptr"},
 	"orderBy":  {"wolf_qb_order_by", "ptr"},
@@ -4044,6 +4207,14 @@ func (e *LLVMEmitter) emitResolvedMethodCall(
 
 func (e *LLVMEmitter) emitMethodCall(mc *ir.MethodCallExpr) string {
 	objVal := e.emitExpr(mc.Object, "ptr")
+
+	if e.inLoopDepth > 0 {
+		isDbExec := mc.Method == "query" || mc.Method == "execute" || mc.Method == "get" || mc.Method == "all" || mc.Method == "first" || mc.Method == "update" || mc.Method == "delete" || mc.Method == "insert" || mc.Method == "paginate"
+		if isDbExec {
+			warning := fmt.Sprintf("warning: N+1 query detected. Database call '%s' inside a loop", mc.Method)
+			e.Warnings = append(e.Warnings, warning)
+		}
+	}
 
 	// 0. If object is a named variable with a known class, dispatch directly
 	//    to ClassName_method to avoid non-deterministic suffix search.
@@ -4324,11 +4495,10 @@ func (e *LLVMEmitter) emitFuncLit(fl *ir.FuncLit) string {
 	var paramNames []string
 	paramParts = append(paramParts, "ptr %__env_closure_ptr")
 	for _, p := range fl.Params {
-		llType := e.wolfTypeToLLVM(p.Type)
-		if llType == "" {
-			llType = "ptr"
-		}
-		paramParts = append(paramParts, fmt.Sprintf("%s %%%s.arg", llType, p.Name))
+		// Closure calls use the uniform dynamic-value ABI: the indirect-call
+		// path boxes every argument before invoking the function pointer.
+		// Convert to an explicitly declared parameter type in the wrapper body.
+		paramParts = append(paramParts, fmt.Sprintf("ptr %%%s.arg", p.Name))
 		paramNames = append(paramNames, p.Name)
 	}
 	paramSig := strings.Join(paramParts, ", ")
@@ -4338,21 +4508,30 @@ func (e *LLVMEmitter) emitFuncLit(fl *ir.FuncLit) string {
 	savedIndent := e.indent
 	savedVarTypes := e.varTypes
 	savedRetType := e.currentRetType
+	savedCaptured := e.capturedVars
+	savedErrHandlerStack := e.errHandlerStack
 
 	e.buf = strings.Builder{}
 	e.localCounter = 0
 	e.indent = 1
 	e.varTypes = make(map[string]string)
+	e.capturedVars = make(map[string]bool)
 	e.currentRetType = "ptr"
+	e.errHandlerStack = nil
 
 	for _, p := range fl.Params {
-		e.varTypes[p.Name] = "ptr"
+		llType := e.wolfTypeToLLVM(p.Type)
+		if llType == "" {
+			llType = "ptr"
+		}
+		e.varTypes[p.Name] = llType
 	}
 	for i, name := range captures {
 		e.varTypes[name] = captureTypes[i]
 	}
 
 	e.collectLocalVars(fl.Body)
+	scanCaptured(fl.Body, e.varTypes, e.capturedVars)
 
 	// Don't alloca captured variables inside the closure, they will be initialized from environment!
 	for name, llType := range e.varTypes {
@@ -4377,7 +4556,23 @@ func (e *LLVMEmitter) emitFuncLit(fl *ir.FuncLit) string {
 	}
 
 	for _, p := range fl.Params {
-		e.writelnIndent(fmt.Sprintf("store ptr %%%s.arg, ptr %%%s", p.Name, p.Name))
+		llType := e.varTypes[p.Name]
+		switch llType {
+		case "i64":
+			reg := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = call i64 @wolf_intval(ptr %%%s.arg)", reg, p.Name))
+			e.writelnIndent(fmt.Sprintf("store i64 %s, ptr %%%s", reg, p.Name))
+		case "double":
+			reg := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = call double @wolf_floatval(ptr %%%s.arg)", reg, p.Name))
+			e.writelnIndent(fmt.Sprintf("store double %s, ptr %%%s", reg, p.Name))
+		case "i1":
+			reg := e.nextLocal()
+			e.writelnIndent(fmt.Sprintf("%s = call i1 @wolf_boolval(ptr %%%s.arg)", reg, p.Name))
+			e.writelnIndent(fmt.Sprintf("store i1 %s, ptr %%%s", reg, p.Name))
+		default:
+			e.writelnIndent(fmt.Sprintf("store ptr %%%s.arg, ptr %%%s", p.Name, p.Name))
+		}
 	}
 
 	for i, name := range captures {
@@ -4395,7 +4590,9 @@ func (e *LLVMEmitter) emitFuncLit(fl *ir.FuncLit) string {
 	e.localCounter = savedLocal
 	e.indent = savedIndent
 	e.varTypes = savedVarTypes
+	e.capturedVars = savedCaptured
 	e.currentRetType = savedRetType
+	e.errHandlerStack = savedErrHandlerStack
 
 	e.closureDefs.WriteString(fmt.Sprintf("\ndefine ptr @%s(%s) {\nentry:\n", closureName, paramSig))
 	e.closureDefs.WriteString(closureBody)
@@ -4426,6 +4623,12 @@ func (e *LLVMEmitter) emitStaticCall(sc *ir.StaticCall) string {
 			calleeName = "wolf_str_ends_with"
 		} else if strings.ToLower(sc.Method) == "contains" {
 			calleeName = "wolf_str_contains"
+		} else if strings.ToLower(sc.Method) == "split" {
+			calleeName = "wolf_str_split"
+		} else if strings.ToLower(sc.Method) == "substring" {
+			calleeName = "wolf_strings_substring"
+		} else if strings.ToLower(sc.Method) == "length" {
+			calleeName = "wolf_strings_length"
 		} else {
 			calleeName = strings.ToLower(fmt.Sprintf("wolf_strings_%s", sc.Method))
 		}

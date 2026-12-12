@@ -1,0 +1,59 @@
+// DB-04: Pagination Real Execution Test
+// Verifies $conn->builder()->paginate() works with both mock and real DBs.
+
+func main() {
+    $host = env("WOLF_DB_HOST")
+    if (strlen($host) == 0) { $host = "mock" }
+    
+    $user = env("WOLF_DB_USER")
+    $pass = env("WOLF_DB_PASS")
+    $name = env("WOLF_DB_NAME")
+
+    $conn = db_connect($host, $user, $pass, $name)
+    if (!$conn) {
+        print("db:failed")
+        return
+    }
+
+    if ($host == "mock") {
+        print("db:connected")
+        $res = $conn->builder("users")->paginate(1, 10)
+        
+        $p = $res["page"]
+        if ($p == 1) { print("page:ok") }
+        
+        $pp = $res["per_page"]
+        if ($pp == 10) { print("per_page:ok") }
+        
+        $lp = $res["last_page"]
+        if ($lp == 1) { print("last_page:ok") }
+        
+        $tot = $res["total"]
+        if ($tot == 0) { print("total:ok") }
+        
+        print("paginate:done")
+        return
+    }
+
+    print("db:connected")
+    db_execute(db_prepare($conn, "DROP TABLE IF EXISTS pag_items"))
+    db_execute(db_prepare($conn, "CREATE TABLE pag_items (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50))"))
+    
+    var $i = 1
+    while ($i <= 25) {
+        db_execute(db_prepare($conn, "INSERT INTO pag_items (name) VALUES ('Item')"))
+        $i = $i + 1
+    }
+
+    $page1 = $conn->builder("pag_items")->paginate(1, 10)
+    if ($page1["total"] == 25) { print("total:ok") }
+    if ($page1["last_page"] == 3) { print("last_page:ok") }
+    if (count($page1["data"]) == 10) { print("data:ok") }
+    if ($page1["page"] == 1) { print("page:ok") }
+
+    $page3 = $conn->builder("pag_items")->paginate(3, 10)
+    if (count($page3["data"]) == 5) { print("page3:ok") }
+
+    db_execute(db_prepare($conn, "DROP TABLE pag_items"))
+    print("paginate:done")
+}

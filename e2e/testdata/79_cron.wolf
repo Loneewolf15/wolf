@@ -1,0 +1,16 @@
+// TASK-03: @cron Native Scheduler Test
+// Verifies @cron schedule syntax parses, compiles, and registers with wolf_cron_schedule.
+
+func main() {
+    print("start cron test")
+
+    @cron "*/5 * * * *" {
+        print("cron job 1 running")
+    }
+
+    @cron ("0 9 * * MON-FRI") {
+        print("cron job 2 running")
+    }
+
+    print("cron test completed")
+}

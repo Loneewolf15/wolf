@@ -4,23 +4,22 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 )
 
 // Publish executes a decentralized release of a Wolf package.
 // It verifies the wolf.json version, creates a Git tag, and pushes it to the origin.
 func Publish(projectRoot string) error {
-	manifestPath := filepath.Join(projectRoot, "wolf.json")
+	manifestPath := FindManifestPath(projectRoot)
 	m, err := ParseManifest(manifestPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fmt.Errorf("no wolf.json found in %s. Run 'wolf init' first", projectRoot)
+			return fmt.Errorf("no wolf.mod or wolf.json found in %s. Run 'wolf init' first", projectRoot)
 		}
-		return fmt.Errorf("failed to parse wolf.json: %w", err)
+		return fmt.Errorf("failed to parse manifest: %w", err)
 	}
 
 	if m.Version == "" {
-		return fmt.Errorf("invalid version in wolf.json")
+		return fmt.Errorf("invalid version in manifest")
 	}
 
 	tagName := "v" + m.Version

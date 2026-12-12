@@ -1,0 +1,5 @@
+var $value = 7
+while (0) {
+    $value = nil
+}
+return $value

@@ -1,0 +1,1569 @@
+// Wolf-owned native backend for Linux x86_64 ELF and Windows x64 PE.
+// Both targets consume one validated typed machine module before ABI encoding.
+class MachineIRInstruction {
+    public $opcode = ""
+    public $sourceOpcode = ""
+    public $dest = ""
+    public $op1 = ""
+    public $op2 = ""
+    public $type = ""
+    public $operationType = ""
+    public $resultType = ""
+    public $predicate = ""
+    public $falseTarget = ""
+    public $immediate = 0
+    public $dataOffset = 0
+    public $valueType = ""
+
+    public func __construct($opcode, $immediate, $dataOffset, $valueType) {
+        $this->opcode = $opcode
+        $this->immediate = $immediate
+        $this->dataOffset = $dataOffset
+        $this->valueType = $valueType
+    }
+}
+
+class MachineIRBlock {
+    public $label = ""
+    public $instructions = []
+
+    public func __construct($label) {
+        $this->label = $label
+        $this->instructions = []
+    }
+}
+
+class MachineIRFunction {
+    public $name = ""
+    public $params = []
+    public $retType = ""
+    public $blocks = []
+
+    public func __construct($name, $params, $retType) {
+        $this->name = $name
+        $this->params = $params
+        $this->retType = $retType
+        $this->blocks = []
+    }
+}
+
+class MachineIRModule {
+    public $name = ""
+    public $functions = []
+
+    public func __construct($name) {
+        $this->name = $name
+        $this->functions = []
+    }
+}
+
+class MachineIRFixup {
+    public $kind = ""
+    public $offset = 0
+    public $target = ""
+    public $pcBase = 0
+
+    public func __construct($kind, $offset, $target, $pcBase) {
+        $this->kind = $kind
+        $this->offset = $offset
+        $this->target = $target
+        $this->pcBase = $pcBase
+    }
+}
+
+class MachineCodeEmitter {
+    public $module = nil
+    public $machineIR = nil
+    public $lastScalarValidationError = ""
+
+    public func __construct($module) {
+        $this->module = $module
+        $this->machineIR = nil
+    }
+
+    // Normalize WIR once into a backend-owned representation. The current
+    // instruction vocabulary retains typed operands and explicit CFG blocks;
+    // target lowering may then apply the selected ABI without rereading WIR.
+    public func buildMachineIR() {
+        var $irModule = new MachineIRModule($this->module->name)
+        var $fi = 0
+        while ($fi < count($this->module->functions)) {
+            var $sourceFn = $this->module->functions[$fi]
+            var $irFn = new MachineIRFunction($sourceFn->name, $sourceFn->params, $sourceFn->retType)
+            var $bi = 0
+            while ($bi < count($sourceFn->blocks)) {
+                var $sourceBlock = $sourceFn->blocks[$bi]
+                var $irBlock = new MachineIRBlock($sourceBlock->label)
+                var $ii = 0
+                while ($ii < count($sourceBlock->instructions)) {
+                    var $sourceInst = $sourceBlock->instructions[$ii]
+                    var $machineOpcode = $this->normalizeMachineOpcode($sourceInst->opcode)
+                    var $irInst = new MachineIRInstruction($machineOpcode, 0, 0, $sourceInst->type)
+                    $irInst->sourceOpcode = $sourceInst->opcode
+                    $irInst->dest = $sourceInst->dest
+                    $irInst->op1 = $sourceInst->op1
+                    $irInst->op2 = $sourceInst->op2
+                    $irInst->type = $sourceInst->type
+                    $irInst->operationType = $sourceInst->type
+                    $irInst->resultType = $sourceInst->type
+                    if ($sourceInst->opcode == "cmp") {
+                        $irInst->predicate = $sourceInst->type
+                        $irInst->resultType = "i1"
+                    } else if ($sourceInst->opcode == "cond_br") {
+                        $irInst->falseTarget = $sourceInst->type
+                        $irInst->resultType = ""
+                    } else if ($sourceInst->opcode == "br" || $sourceInst->opcode == "ret" || $sourceInst->opcode == "store") {
+                        $irInst->resultType = ""
+                    }
+                    Arrays::array_push($irBlock->instructions, $irInst)
+                    $ii = intval($ii) + 1
+                }
+                Arrays::array_push($irFn->blocks, $irBlock)
+                $bi = intval($bi) + 1
+            }
+            Arrays::array_push($irModule->functions, $irFn)
+            $fi = intval($fi) + 1
+        }
+        return $irModule
+    }
+
+    public func normalizeMachineOpcode($opcode) {
+        if ($opcode == "box_int") { return "const_int" }
+        if ($opcode == "const_bool") { return "const_bool" }
+        if ($opcode == "const_string") { return "literal_string" }
+        if ($opcode == "alloca") { return "stack_slot" }
+        if ($opcode == "store") { return "store_slot" }
+        if ($opcode == "load") { return "load_slot" }
+        if ($opcode == "intval") { return "int_cast" }
+        if ($opcode == "boolval") { return "bool_cast" }
+        if ($opcode == "box_bool_i32") { return "box_boolean" }
+        if ($opcode == "zext_i1_i32" || $opcode == "zext_i32_i64") { return "zero_extend" }
+        if ($opcode == "trunc_i64_i32") { return "truncate" }
+        if ($opcode == "add") { return "add_i64" }
+        if ($opcode == "sub") { return "sub_i64" }
+        if ($opcode == "mul") { return "mul_i64" }
+        if ($opcode == "sdiv") { return "sdiv_i64" }
+        if ($opcode == "srem") { return "srem_i64" }
+        if ($opcode == "cmp") { return "compare_i1" }
+        if ($opcode == "call") { return "direct_call" }
+        if ($opcode == "br") { return "branch" }
+        if ($opcode == "cond_br") { return "branch_if" }
+        if ($opcode == "ret") { return "return" }
+        if ($opcode == "nop") { return "nop" }
+        return "unsupported_wir"
+    }
+
+    public func validateMachineIR($irModule) {
+        if (count($irModule->functions) == 0) { return "module has no functions" }
+        var $fi = 0
+        while ($fi < count($irModule->functions)) {
+            var $fn = $irModule->functions[$fi]
+            if ($fn->name == "") { return "function has no name" }
+            var $priorFn = 0
+            while ($priorFn < $fi) {
+                if ($irModule->functions[$priorFn]->name == $fn->name) { return "duplicate function '" .. $fn->name .. "'" }
+                $priorFn = intval($priorFn) + 1
+            }
+            if (count($fn->blocks) == 0) { return "function '" .. $fn->name .. "' has no basic blocks" }
+            var $bi = 0
+            while ($bi < count($fn->blocks)) {
+                var $block = $fn->blocks[$bi]
+                if ($block->label == "" || count($block->instructions) == 0) { return "function '" .. $fn->name .. "' has an empty block" }
+                var $priorBlock = 0
+                while ($priorBlock < $bi) {
+                    if ($fn->blocks[$priorBlock]->label == $block->label) { return "function '" .. $fn->name .. "' has duplicate block '" .. $block->label .. "'" }
+                    $priorBlock = intval($priorBlock) + 1
+                }
+                var $ii = 0
+                while ($ii < count($block->instructions)) {
+                    var $inst = $block->instructions[$ii]
+                    var $isTerminator = $inst->opcode == "return" || $inst->opcode == "branch" || $inst->opcode == "branch_if"
+                    if ($inst->dest != "" && $inst->resultType == "") { return "instruction '" .. $inst->sourceOpcode .. "' has an untyped result" }
+                    if ($inst->opcode == "compare_i1" && $inst->predicate != "eq" && $inst->predicate != "ne" && $inst->predicate != "slt" && $inst->predicate != "sle" && $inst->predicate != "sgt" && $inst->predicate != "sge") { return "comparison has an unsupported predicate" }
+                    if ($isTerminator && intval($ii) + 1 != count($block->instructions)) { return "terminator is not last in block '" .. $block->label .. "'" }
+                    if (intval($ii) + 1 == count($block->instructions) && !$isTerminator) { return "block '" .. $block->label .. "' has no terminator" }
+                    if ($inst->opcode == "branch" || $inst->opcode == "branch_if") {
+                        var $targetOne = $inst->op1
+                        if ($inst->opcode == "branch_if") { $targetOne = $inst->op2 }
+                        var $targetTwo = ""
+                        if ($inst->opcode == "branch_if") { $targetTwo = $inst->falseTarget }
+                        var $foundOne = false
+                        var $foundTwo = $targetTwo == ""
+                        var $searchBlock = 0
+                        while ($searchBlock < count($fn->blocks)) {
+                            if ($fn->blocks[$searchBlock]->label == $targetOne) { $foundOne = true }
+                            if ($fn->blocks[$searchBlock]->label == $targetTwo) { $foundTwo = true }
+                            $searchBlock = intval($searchBlock) + 1
+                        }
+                        if (!$foundOne || !$foundTwo) { return "branch in block '" .. $block->label .. "' targets a missing block" }
+                    }
+                    $ii = intval($ii) + 1
+                }
+                $bi = intval($bi) + 1
+            }
+            $fi = intval($fi) + 1
+        }
+        return ""
+    }
+
+    public func machineScalarKind($operand, $valueKinds) {
+        if ($operand == "" || $operand == "nil" || $operand == "null") { return "" }
+        if (wolf_str_starts_with($operand, "%")) { return $valueKinds[$operand] }
+        if ($operand == "true" || $operand == "false") { return "boolean" }
+        return "scalar"
+    }
+
+    public func allMachineSlotState($slotNames: array) -> map {
+        var $state = {}
+        var $i = 0
+        while ($i < count($slotNames)) {
+            $state[$slotNames[$i]] = 0
+            $i = intval($i) + 1
+        }
+        return $state
+    }
+
+    public func allMachineSlotUninitializedState($slotNames: array) -> map {
+        var $state = {}
+        var $i = 0
+        while ($i < count($slotNames)) {
+            $state[$slotNames[$i]] = 2
+            $i = intval($i) + 1
+        }
+        return $state
+    }
+
+    public func copyMachineSlotState($state: map, $slotNames: array) -> map {
+        var $copy = {}
+        var $i = 0
+        while ($i < count($slotNames)) {
+            var $slotName = $slotNames[$i]
+            $copy[$slotName] = $state[$slotName]
+            $i = intval($i) + 1
+        }
+        return $copy
+    }
+
+    public func transferMachineSlotState($block: MachineIRBlock, $inputState: map, $slotNames: array, $valueKinds: map) -> map {
+        var $state = $this->copyMachineSlotState($inputState, $slotNames)
+        var $i = 0
+        while ($i < count($block->instructions)) {
+            var $inst = $block->instructions[$i]
+            if ($inst->opcode == "store_slot") {
+                var $storedKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                if ($storedKind == "scalar" || $storedKind == "boolean") { $state[$inst->op2] = 1 }
+                else { $state[$inst->op2] = 2 }
+            }
+            $i = intval($i) + 1
+        }
+        return $state
+    }
+
+    public func machineSlotStatesEqual($left: map, $right: map, $slotNames: array) -> int {
+        var $i = 0
+        while ($i < count($slotNames)) {
+            var $slotName = $slotNames[$i]
+            if ($left[$slotName] != $right[$slotName]) { return 0 }
+            $i = intval($i) + 1
+        }
+        return 1
+    }
+
+    public func validateLocalSlotInitialization($fn: MachineIRFunction, $valueKinds: map) -> string {
+        var $slotNames = []
+        var $slotSeen = {}
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $inst = $block->instructions[$ii]
+                if ($inst->opcode == "stack_slot" && $slotSeen[$inst->dest] == nil) {
+                    $slotSeen[$inst->dest] = 1
+                    Arrays::array_push($slotNames, $inst->dest)
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        var $reachable = {}
+        if (count($fn->blocks) == 0) { return "function has no entry block for local initialization analysis" }
+        $reachable[$fn->blocks[0]->label] = 1
+        var $reachChanged = true
+        while ($reachChanged) {
+            $reachChanged = false
+            $bi = 0
+            while ($bi < count($fn->blocks)) {
+                var $block = $fn->blocks[$bi]
+                if ($reachable[$block->label] == 1 && count($block->instructions) > 0) {
+                    var $term = $block->instructions[intval(count($block->instructions)) - 1]
+                    var $targetA = ""
+                    var $targetB = ""
+                    if ($term->opcode == "branch") { $targetA = $term->op1 }
+                    if ($term->opcode == "branch_if") {
+                        $targetA = $term->op2
+                        $targetB = $term->falseTarget
+                    }
+                    if ($targetA != "" && $reachable[$targetA] == nil) {
+                        $reachable[$targetA] = 1
+                        $reachChanged = true
+                    }
+                    if ($targetB != "" && $reachable[$targetB] == nil) {
+                        $reachable[$targetB] = 1
+                        $reachChanged = true
+                    }
+                }
+                $bi = intval($bi) + 1
+            }
+        }
+
+        var $inStates = []
+        var $outStates = []
+        $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $initialIn = $this->allMachineSlotState($slotNames)
+            if ($bi == 0) { $initialIn = $this->allMachineSlotUninitializedState($slotNames) }
+            if ($reachable[$fn->blocks[$bi]->label] != 1) { $initialIn = {} }
+            Arrays::array_push($inStates, $initialIn)
+            Arrays::array_push($outStates, $this->transferMachineSlotState($fn->blocks[$bi], $initialIn, $slotNames, $valueKinds))
+            $bi = intval($bi) + 1
+        }
+
+        var $changed = true
+        var $round = 0
+        // Each block/slot fact can move from unknown to a concrete kind and
+        // then to mixed. Allow bounded propagation across the whole CFG, but
+        // fail closed if the analysis ever exceeds that finite-state bound.
+        var $maxRounds = intval(count($fn->blocks) * ((count($slotNames) * 3) + 1)) + 1
+        while ($changed && $round <= $maxRounds) {
+            $changed = false
+            $bi = 0
+            while ($bi < count($fn->blocks)) {
+                var $block = $fn->blocks[$bi]
+                if ($reachable[$block->label] == 1) {
+                    var $newIn = {}
+                    if ($bi != 0) {
+                        $newIn = $this->allMachineSlotState($slotNames)
+                        var $predCount = 0
+                        var $pred = 0
+                        while ($pred < count($fn->blocks)) {
+                            var $predBlock = $fn->blocks[$pred]
+                            if ($reachable[$predBlock->label] == 1 && count($predBlock->instructions) > 0) {
+                                var $predTerm = $predBlock->instructions[intval(count($predBlock->instructions)) - 1]
+                                var $flowsHere = ($predTerm->opcode == "branch" && $predTerm->op1 == $block->label) || ($predTerm->opcode == "branch_if" && ($predTerm->op2 == $block->label || $predTerm->falseTarget == $block->label))
+                                if ($flowsHere) {
+                                    if ($predCount == 0) { $newIn = $this->copyMachineSlotState($outStates[$pred], $slotNames) }
+                                    else {
+                                        var $si = 0
+                                        while ($si < count($slotNames)) {
+                                            var $slotName = $slotNames[$si]
+                                            var $incomingKind = $outStates[$pred][$slotName]
+                                            if ($incomingKind != 0 && $newIn[$slotName] == 0) { $newIn[$slotName] = $incomingKind }
+                                            else if ($incomingKind != 0 && $newIn[$slotName] != $incomingKind) { $newIn[$slotName] = 3 }
+                                            $si = intval($si) + 1
+                                        }
+                                    }
+                                    $predCount = intval($predCount) + 1
+                                }
+                            }
+                            $pred = intval($pred) + 1
+                        }
+                        if ($predCount == 0) { $newIn = {} }
+                    }
+                    var $newOut = $this->transferMachineSlotState($block, $newIn, $slotNames, $valueKinds)
+                    if (!$this->machineSlotStatesEqual($newIn, $inStates[$bi], $slotNames) || !$this->machineSlotStatesEqual($newOut, $outStates[$bi], $slotNames)) { $changed = true }
+                    $inStates[$bi] = $newIn
+                    $outStates[$bi] = $newOut
+                }
+                $bi = intval($bi) + 1
+            }
+            $round = intval($round) + 1
+        }
+        if ($changed) { return "local value-kind analysis did not converge within its control-flow bound" }
+
+        $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            if ($reachable[$block->label] == 1) {
+                var $state = $this->copyMachineSlotState($inStates[$bi], $slotNames)
+                var $ii = 0
+                while ($ii < count($block->instructions)) {
+                    var $inst = $block->instructions[$ii]
+                    if ($inst->opcode == "load_slot" && $state[$inst->op1] != 1) {
+                        if ($state[$inst->op1] == 3) { return "local slot '" .. $inst->op1 .. "' has mixed scalar and non-scalar reaching values across control-flow paths" }
+                        if ($state[$inst->op1] == 2) { return "local slot '" .. $inst->op1 .. "' may be uninitialized or non-scalar on a control-flow path" }
+                        return "local slot '" .. $inst->op1 .. "' has no reaching-value proof on every control-flow path"
+                    }
+                    if ($inst->opcode == "store_slot") {
+                        var $storedKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                        if ($storedKind == "scalar" || $storedKind == "boolean") { $state[$inst->op2] = 1 }
+                        else { $state[$inst->op2] = 2 }
+                    }
+                    $ii = intval($ii) + 1
+                }
+            }
+            $bi = intval($bi) + 1
+        }
+        return ""
+    }
+
+    public func machineFunctionValueIsScalar($fn: MachineIRFunction, $operand: string, $depth: int) -> int {
+        if ($depth > count($this->machineIR->functions) + 8) { return 0 }
+        if ($operand == "true" || $operand == "false") { return 1 }
+        if (!wolf_str_starts_with($operand, "%")) { return 1 }
+        var $pi = 0
+        while ($pi < count($fn->params)) {
+            var $paramParts = Strings::Split($fn->params[$pi], " ")
+            if (count($paramParts) == 2 && $paramParts[1] == $operand) { return 1 }
+            $pi = intval($pi) + 1
+        }
+        var $foundDefinition = 0
+        var $scalarDefinition = 0
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $inst = $block->instructions[$ii]
+                if ($inst->dest == $operand) {
+                    $foundDefinition = 1
+                    if ($inst->opcode == "const_int" || $inst->opcode == "const_bool") { $scalarDefinition = 1 }
+                    else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64" || $inst->opcode == "compare_i1") {
+                        if ($this->machineFunctionValueIsScalar($fn, $inst->op1, intval($depth) + 1) && $this->machineFunctionValueIsScalar($fn, $inst->op2, intval($depth) + 1)) { $scalarDefinition = 1 }
+                    } else if ($inst->opcode == "int_cast" || $inst->opcode == "bool_cast" || $inst->opcode == "box_boolean" || $inst->opcode == "zero_extend" || $inst->opcode == "truncate") {
+                        if ($this->machineFunctionValueIsScalar($fn, $inst->op1, intval($depth) + 1)) { $scalarDefinition = 1 }
+                    } else if ($inst->opcode == "load_slot") {
+                        var $storeFound = 0
+                        var $allStoresScalar = 1
+                        var $storeBlockIndex = 0
+                        while ($storeBlockIndex < count($fn->blocks)) {
+                            var $storeBlock = $fn->blocks[$storeBlockIndex]
+                            var $storeIndex = 0
+                            while ($storeIndex < count($storeBlock->instructions)) {
+                                var $storeInst = $storeBlock->instructions[$storeIndex]
+                                if ($storeInst->opcode == "store_slot" && $storeInst->op2 == $inst->op1) {
+                                    $storeFound = 1
+                                    if (!$this->machineFunctionValueIsScalar($fn, $storeInst->op1, intval($depth) + 1)) { $allStoresScalar = 0 }
+                                }
+                                $storeIndex = intval($storeIndex) + 1
+                            }
+                            $storeBlockIndex = intval($storeBlockIndex) + 1
+                        }
+                        if ($storeFound == 1 && $allStoresScalar == 1) { $scalarDefinition = 1 }
+                    } else if ($inst->opcode == "direct_call" && $inst->op1 == "wolf_equals") {
+                        $scalarDefinition = 1
+                    } else if ($inst->opcode == "direct_call") {
+                        var $calleeScan = 0
+                        while ($calleeScan < count($this->machineIR->functions)) {
+                            var $callee = $this->machineIR->functions[$calleeScan]
+                            if ($callee->name == $inst->op1 && $this->machineFunctionReturnsScalar($callee, intval($depth) + 1)) { $scalarDefinition = 1 }
+                            $calleeScan = intval($calleeScan) + 1
+                        }
+                    }
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        if ($foundDefinition == 1 && $scalarDefinition == 1) { return 1 }
+        return 0
+    }
+
+    public func machineFunctionReturnsScalar($fn: MachineIRFunction, $depth: int) -> int {
+        if ($depth > count($this->machineIR->functions) + 8) { return 0 }
+        var $sawValueReturn = 0
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $ret = $block->instructions[$ii]
+                if ($ret->opcode == "return" && $ret->op1 != "" && $ret->op1 != "nil" && $ret->op1 != "null") {
+                    $sawValueReturn = 1
+                    if (!$this->machineFunctionValueIsScalar($fn, $ret->op1, intval($depth) + 1)) { return 0 }
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        return $sawValueReturn
+    }
+
+    // Prove scalar provenance before using the scalar ABI representation.
+    // This is a bounded analysis of the currently supported subset: function
+    // arguments are the backend's documented integer arguments, and local
+    // slots become scalar only when every observed store has scalar input.
+    public func validateScalarValueProvenance($fn) {
+        var $valueKinds = {}
+        var $slotKinds = {}
+        var $instructionCount = 0
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            $instructionCount = intval($instructionCount) + count($fn->blocks[$bi]->instructions)
+            $bi = intval($bi) + 1
+        }
+        var $pi = 0
+        while ($pi < count($fn->params)) {
+            var $parts = Strings::Split($fn->params[$pi], " ")
+            if (count($parts) != 2 || $parts[0] != "ptr") { return "scalar backend only accepts integer function parameters" }
+            $valueKinds[$parts[1]] = "scalar"
+            $pi = intval($pi) + 1
+        }
+
+        var $changed = true
+        var $round = 0
+        while ($changed && $round <= $instructionCount) {
+            $changed = false
+            $bi = 0
+            while ($bi < count($fn->blocks)) {
+                var $block = $fn->blocks[$bi]
+                var $ii = 0
+                while ($ii < count($block->instructions)) {
+                    var $inst = $block->instructions[$ii]
+                    var $kind = ""
+                    if ($inst->opcode == "const_int") { $kind = "scalar" }
+                    else if ($inst->opcode == "const_bool") { $kind = "boolean" }
+                    else if ($inst->opcode == "literal_string") { $kind = "literal" }
+                    else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64") {
+                        var $leftKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                        var $rightKind = $this->machineScalarKind($inst->op2, $valueKinds)
+                        if (($leftKind == "scalar" || $leftKind == "boolean") && ($rightKind == "scalar" || $rightKind == "boolean")) { $kind = "scalar" }
+                    } else if ($inst->opcode == "compare_i1") {
+                        var $leftCompareKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                        var $rightCompareKind = $this->machineScalarKind($inst->op2, $valueKinds)
+                        if (($leftCompareKind == "scalar" || $leftCompareKind == "boolean") && ($rightCompareKind == "scalar" || $rightCompareKind == "boolean")) { $kind = "boolean" }
+                    } else if ($inst->opcode == "int_cast" || $inst->opcode == "bool_cast" || $inst->opcode == "box_boolean" || $inst->opcode == "zero_extend" || $inst->opcode == "truncate") {
+                        var $sourceKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                        var $pairSupported = ($inst->opcode == "int_cast" && $inst->sourceOpcode == "intval") || ($inst->opcode == "bool_cast" && $inst->sourceOpcode == "boolval") || ($inst->opcode == "box_boolean" && $inst->sourceOpcode == "box_bool_i32") || ($inst->opcode == "zero_extend" && ($inst->sourceOpcode == "zext_i1_i32" || $inst->sourceOpcode == "zext_i32_i64")) || ($inst->opcode == "truncate" && $inst->sourceOpcode == "trunc_i64_i32")
+                        if ($pairSupported && ($sourceKind == "scalar" || $sourceKind == "boolean")) {
+                            $kind = "scalar"
+                            if ($inst->opcode == "bool_cast" || ($inst->opcode == "box_boolean" && $inst->sourceOpcode == "box_bool_i32") || ($inst->opcode == "zero_extend" && $inst->sourceOpcode == "zext_i1_i32")) { $kind = "boolean" }
+                        }
+                    } else if ($inst->opcode == "direct_call" && $inst->op1 == "wolf_equals") {
+                        var $equalsArgs = Strings::Split($inst->op2, ", ")
+                        if (count($equalsArgs) == 2) {
+                            var $equalsLeft = Strings::Split($equalsArgs[0], " ")
+                            var $equalsRight = Strings::Split($equalsArgs[1], " ")
+                            if (count($equalsLeft) == 2 && count($equalsRight) == 2) {
+                                var $equalsLeftKind = $this->machineScalarKind($equalsLeft[1], $valueKinds)
+                                var $equalsRightKind = $this->machineScalarKind($equalsRight[1], $valueKinds)
+                                if (($equalsLeftKind == "scalar" || $equalsLeftKind == "boolean") && ($equalsRightKind == "scalar" || $equalsRightKind == "boolean")) { $kind = "boolean" }
+                            }
+                        }
+                    } else if ($inst->opcode == "direct_call") {
+                        var $callArgsValid = true
+                        var $callArgs = []
+                        if ($inst->op2 != "") { $callArgs = Strings::Split($inst->op2, ", ") }
+                        var $callArgIndex = 0
+                        while ($callArgIndex < count($callArgs)) {
+                            var $callArgParts = Strings::Split($callArgs[$callArgIndex], " ")
+                            if (count($callArgParts) != 2) { $callArgsValid = false }
+                            else {
+                                var $callArgKind = $this->machineScalarKind($callArgParts[1], $valueKinds)
+                                if ($callArgKind != "scalar" && $callArgKind != "boolean") { $callArgsValid = false }
+                            }
+                            $callArgIndex = intval($callArgIndex) + 1
+                        }
+                        var $calleeIndex = 0
+                        while ($calleeIndex < count($this->machineIR->functions)) {
+                            if ($this->machineIR->functions[$calleeIndex]->name == $inst->op1) {
+                                var $calleeReturnType = $this->machineIR->functions[$calleeIndex]->retType
+                                var $calleeReturnsScalar = $calleeReturnType == "i64" || $calleeReturnType == "i32" || $calleeReturnType == "i1"
+                                if ($calleeReturnType == "ptr" && $this->machineFunctionReturnsScalar($this->machineIR->functions[$calleeIndex], 0)) { $calleeReturnsScalar = true }
+                                if ($callArgsValid && $calleeReturnsScalar) { $kind = "scalar" }
+                            }
+                            $calleeIndex = intval($calleeIndex) + 1
+                        }
+                    } else if ($inst->opcode == "load_slot" && $slotKinds[$inst->op1] == "scalar") {
+                        $kind = "scalar"
+                    }
+                    if ($inst->opcode == "stack_slot") { $slotKinds[$inst->dest] = "slot" }
+                    if ($inst->opcode == "store_slot") {
+                        var $storedKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                        if ($slotKinds[$inst->op2] == "slot" && ($storedKind == "scalar" || $storedKind == "boolean")) {
+                            if ($slotKinds[$inst->op2] != "scalar") { $changed = true }
+                            $slotKinds[$inst->op2] = "scalar"
+                        }
+                    }
+                    if ($inst->dest != "" && $kind != "" && $valueKinds[$inst->dest] == nil) {
+                        $valueKinds[$inst->dest] = $kind
+                        $changed = true
+                    }
+                    $ii = intval($ii) + 1
+                }
+                $bi = intval($bi) + 1
+            }
+            $round = intval($round) + 1
+        }
+
+        $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $inst = $block->instructions[$ii]
+                if ($inst->opcode == "literal_string") { return "string literal values are not scalar machine values" }
+                if ($inst->opcode == "unsupported_wir") { return "WIR opcode '" .. $inst->sourceOpcode .. "' has no scalar machine representation" }
+                if ($inst->opcode == "store_slot" && $inst->op1 != "nil" && $inst->op1 != "null") {
+                    var $storeKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                    if ($slotKinds[$inst->op2] != "scalar" || ($storeKind != "scalar" && $storeKind != "boolean")) { return "local store receives a non-scalar or unclassified value" }
+                } else if ($inst->opcode == "load_slot") {
+                    if ($slotKinds[$inst->op1] != "scalar" || $valueKinds[$inst->dest] != "scalar") { return "local load has no proven scalar initialization" }
+                } else if ($inst->opcode == "int_cast" || $inst->opcode == "bool_cast" || $inst->opcode == "box_boolean" || $inst->opcode == "zero_extend" || $inst->opcode == "truncate") {
+                    var $conversionKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                    if ($conversionKind != "scalar" && $conversionKind != "boolean") { return "conversion '" .. $inst->sourceOpcode .. "' receives a non-scalar value" }
+                    if ($valueKinds[$inst->dest] == nil) { return "conversion '" .. $inst->sourceOpcode .. "' has an unsupported opcode/type pair" }
+                } else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64" || $inst->opcode == "compare_i1") {
+                    if ($valueKinds[$inst->dest] == nil) { return "arithmetic or comparison uses a non-scalar value" }
+                } else if ($inst->opcode == "direct_call") {
+                    if ($valueKinds[$inst->dest] == nil) { return "call '" .. $inst->op1 .. "' is not a supported scalar call" }
+                } else if ($inst->opcode == "branch_if") {
+                    var $conditionKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                    if ($conditionKind != "scalar" && $conditionKind != "boolean") { return "branch condition is not a proven scalar value" }
+                } else if ($inst->opcode == "return" && $inst->op1 != "" && $inst->op1 != "nil" && $inst->op1 != "null") {
+                    var $returnKind = $this->machineScalarKind($inst->op1, $valueKinds)
+                    if ($returnKind != "scalar" && $returnKind != "boolean") { return "return value is not a proven scalar value" }
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        var $initializationError = $this->validateLocalSlotInitialization($fn, $valueKinds)
+        if ($initializationError != "") { return $initializationError }
+        return ""
+    }
+
+    public func prepareMachineIR() {
+        $this->lastScalarValidationError = ""
+        $this->machineIR = $this->buildMachineIR()
+        var $validationError = $this->validateMachineIR($this->machineIR)
+        if ($validationError != "") { return $this->fail("wolf machine backend: invalid typed machine IR: " .. $validationError) }
+        return nil
+    }
+
+    public func scalarValidationSuffix() {
+        if ($this->lastScalarValidationError == "") { return "" }
+        return " Scalar value check: " .. $this->lastScalarValidationError
+    }
+
+    public func fail($message) {
+        print($message)
+        wolf_system_exit(1)
+        return ""
+    }
+
+    public func hexByte($value) {
+        var $digits = "0123456789abcdef"
+        var $hi = intval(intval($value) / 16)
+        var $lo = intval($value) % 16
+        return Strings::SubString($digits, $hi, $hi + 1) .. Strings::SubString($digits, $lo, $lo + 1)
+    }
+
+    public func hexLE($value, $width) {
+        var $out = ""
+        var $remaining = intval($value)
+        var $i = 0
+        while ($i < $width) {
+            var $byte = intval($remaining) % 256
+            if ($byte < 0) { $byte = intval($byte) + 256 }
+            $out = $out .. $this->hexByte($byte)
+            $remaining = intval((intval($remaining) - intval($byte)) / 256)
+            $i = intval($i) + 1
+        }
+        return $out
+    }
+
+    public func emitStaticElf($code, $dataHex, $dataLength) {
+        var $codeLength = intval(Strings::Length($code)) / 2
+        var $fileSize = 4096 + $codeLength + $dataLength
+        var $elf = "7f454c46020101000000000000000000"
+        $elf = $elf .. "02003e0001000000" .. $this->hexLE(4198400, 8) .. $this->hexLE(64, 8) .. $this->hexLE(0, 8) .. $this->hexLE(0, 4)
+        $elf = $elf .. "400038000100000000000000"
+        $elf = $elf .. "0100000005000000" .. $this->hexLE(0, 8) .. $this->hexLE(4194304, 8) .. $this->hexLE(4194304, 8)
+        $elf = $elf .. $this->hexLE($fileSize, 8) .. $this->hexLE($fileSize, 8) .. $this->hexLE(4096, 8)
+        var $pad = 120
+        while ($pad < 4096) {
+            $elf = $elf .. "00"
+            $pad = intval($pad) + 1
+        }
+        return $elf .. $code .. $dataHex
+    }
+
+    public func emitWindowsPE($code) {
+        var $codeLength = intval(Strings::Length($code)) / 2
+        var $rawSize = intval($codeLength)
+        while (intval($rawSize) % 512 != 0) { $rawSize = intval($rawSize) + 1 }
+        var $imageSize = 4096
+        while (intval($imageSize) < intval($codeLength) + 4096) { $imageSize = intval($imageSize) + 4096 }
+
+        // PE32+ headers: one RX .text section, fixed image base (no reloc dir),
+        // console subsystem, and no imports or runtime dependencies.
+        var $dos = "4d5a" .. $this->hexLE(144, 2) .. $this->hexLE(3, 2) .. $this->hexLE(0, 2) .. $this->hexLE(4, 2)
+        $dos = $dos .. $this->hexLE(0, 2) .. $this->hexLE(65535, 2) .. $this->hexLE(0, 2) .. $this->hexLE(184, 2)
+        $dos = $dos .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(64, 2)
+        $dos = $dos .. $this->hexLE(0, 2) .. $this->hexLE(0, 8) .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(0, 20)
+        $dos = $dos .. $this->hexLE(128, 4) .. $this->hexLE(0, 64)
+        var $coff = "6486" .. "0100" .. $this->hexLE(0, 4) .. $this->hexLE(0, 4) .. $this->hexLE(0, 4) .. "f000" .. "2200"
+        var $optional = "0b02" .. "0000"
+        $optional = $optional .. $this->hexLE($rawSize, 4) .. $this->hexLE(0, 4) .. $this->hexLE(0, 4)
+        $optional = $optional .. $this->hexLE(4096, 4) .. $this->hexLE(4096, 4) .. $this->hexLE(5368709120, 8)
+        $optional = $optional .. $this->hexLE(4096, 4) .. $this->hexLE(512, 4)
+        $optional = $optional .. $this->hexLE(6, 2) .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(6, 2) .. $this->hexLE(0, 2)
+        $optional = $optional .. $this->hexLE(0, 4) .. $this->hexLE($imageSize, 4) .. $this->hexLE(512, 4) .. $this->hexLE(0, 4)
+        $optional = $optional .. $this->hexLE(3, 2) .. $this->hexLE(0, 2)
+        $optional = $optional .. $this->hexLE(1048576, 8) .. $this->hexLE(4096, 8) .. $this->hexLE(1048576, 8) .. $this->hexLE(4096, 8)
+        $optional = $optional .. $this->hexLE(0, 4) .. $this->hexLE(16, 4) .. $this->hexLE(0, 128)
+        if (Strings::Length($optional) != 480) { return $this->fail("wolf machine backend: internal PE32+ optional header size mismatch") }
+
+        var $section = "2e74657874000000" .. $this->hexLE($codeLength, 4) .. $this->hexLE(4096, 4) .. $this->hexLE($rawSize, 4) .. $this->hexLE(512, 4)
+        $section = $section .. $this->hexLE(0, 4) .. $this->hexLE(0, 4) .. $this->hexLE(0, 2) .. $this->hexLE(0, 2) .. $this->hexLE(1610612768, 4)
+        var $headers = $dos .. "50450000" .. $coff .. $optional .. $section
+        if (Strings::Length($headers) > 1024) { return $this->fail("wolf machine backend: internal PE32+ headers exceed one page") }
+        // String lengths are hexadecimal characters: 1024 chars represent
+        // the 512-byte headers region preceding section data at file offset 512.
+        while (Strings::Length($headers) < 1024) { $headers = $headers .. "00" }
+        while (Strings::Length($code) < intval($rawSize) * 2) { $code = $code .. "00" }
+        return $headers .. $code
+    }
+
+    public func machineInstructionSize($inst) {
+        if ($inst->opcode == "mov_eax_imm32" || $inst->opcode == "add_eax_imm32" || $inst->opcode == "sub_eax_imm32" || $inst->opcode == "mov_ecx_imm32") { return 5 }
+        if ($inst->opcode == "imul_eax_imm32") { return 6 }
+        if ($inst->opcode == "cdq") { return 1 }
+        if ($inst->opcode == "idiv_ecx" || $inst->opcode == "mov_edi_eax" || $inst->opcode == "mov_edi_edx") { return 2 }
+        if ($inst->opcode == "exit_status") { return 7 }
+        if ($inst->opcode == "write_literal") { return 24 }
+        if ($inst->opcode == "exit_zero") { return 9 }
+        return -1
+    }
+
+    public func encodeMachineInstruction($inst, $codePosition, $codeSize) {
+        if ($inst->opcode == "mov_eax_imm32") { return "b8" .. $this->hexLE($inst->immediate, 4) }
+        if ($inst->opcode == "add_eax_imm32") { return "05" .. $this->hexLE($inst->immediate, 4) }
+        if ($inst->opcode == "sub_eax_imm32") { return "2d" .. $this->hexLE($inst->immediate, 4) }
+        if ($inst->opcode == "imul_eax_imm32") { return "69c0" .. $this->hexLE($inst->immediate, 4) }
+        if ($inst->opcode == "cdq") { return "99" }
+        if ($inst->opcode == "mov_ecx_imm32") { return "b9" .. $this->hexLE($inst->immediate, 4) }
+        if ($inst->opcode == "idiv_ecx") { return "f7f9" }
+        if ($inst->opcode == "mov_edi_eax") { return "89c7" }
+        if ($inst->opcode == "mov_edi_edx") { return "89d7" }
+        if ($inst->opcode == "exit_status") { return "b83c0000000f05" }
+        if ($inst->opcode == "exit_zero") { return "31ffb83c0000000f05" }
+        if ($inst->opcode == "write_literal") {
+            var $disp = intval($codeSize) + intval($inst->dataOffset) - (intval($codePosition) + 17)
+            return "b801000000bf01000000488d35" .. $this->hexLE($disp, 4) .. "ba" .. $this->hexLE($inst->immediate, 4) .. "0f05"
+        }
+        return $this->fail("wolf machine backend: invalid machine IR opcode '" .. $inst->opcode .. "'")
+    }
+
+    public func emitMachineIR($instructions, $dataHex, $dataLength) {
+        var $codeSize = 0
+        var $i = 0
+        while ($i < count($instructions)) {
+            var $size = $this->machineInstructionSize($instructions[$i])
+            if ($size < 0) { return $this->fail("wolf machine backend: invalid machine IR instruction") }
+            $codeSize = intval($codeSize) + intval($size)
+            $i = intval($i) + 1
+        }
+        var $code = ""
+        var $codePosition = 0
+        $i = 0
+        while ($i < count($instructions)) {
+            var $inst = $instructions[$i]
+            if (($inst->valueType == "i32" && $inst->opcode != "write_literal") || ($inst->opcode == "write_literal" && $inst->valueType == "bytes")) {
+                $code = $code .. $this->encodeMachineInstruction($inst, $codePosition, $codeSize)
+            } else {
+                return $this->fail("wolf machine backend: machine IR operand type does not match opcode")
+            }
+            $codePosition = intval($codePosition) + intval($this->machineInstructionSize($inst))
+            $i = intval($i) + 1
+        }
+        return $this->emitStaticElf($code, $dataHex, $dataLength)
+    }
+
+    // Lower a deliberately bounded scalar expression from WIR. Box/unbox and
+    // local-slot instructions are tracked as compile-time values here; no
+    // dynamic inputs or general stack-frame semantics are implied.
+    public func emitConstantIntegerReturn($block) {
+        var $knownValues = {}
+        var $knownSlots = {}
+        var $slotValues = {}
+        var $operation = ""
+        var $lhs = 0
+        var $rhs = 0
+        var $hasReturn = false
+        var $instructions = []
+        var $i = 0
+        while ($i < count($block->instructions)) {
+            var $inst = $block->instructions[$i]
+            if ($hasReturn) { return nil }
+            if ($inst->opcode == "const_int") {
+                if (wolf_str_starts_with($inst->op1, "%")) {
+                    if ($knownValues[$inst->op1] == nil) { return nil }
+                    $knownValues[$inst->dest] = $knownValues[$inst->op1]
+                } else {
+                    $knownValues[$inst->dest] = intval($inst->op1)
+                }
+            } else if ($inst->opcode == "stack_slot") {
+                $knownSlots[$inst->dest] = 1
+            } else if ($inst->opcode == "store_slot") {
+                if ($knownSlots[$inst->op2] == nil || $knownValues[$inst->op1] == nil) { return nil }
+                $slotValues[$inst->op2] = $knownValues[$inst->op1]
+            } else if ($inst->opcode == "load_slot") {
+                if ($knownSlots[$inst->op1] == nil || $slotValues[$inst->op1] == nil) { return nil }
+                $knownValues[$inst->dest] = $slotValues[$inst->op1]
+            } else if ($inst->opcode == "int_cast") {
+                if ($knownValues[$inst->op1] == nil) { return nil }
+                $knownValues[$inst->dest] = $knownValues[$inst->op1]
+            } else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64") {
+                if ($operation != "" || $knownValues[$inst->op1] == nil || $knownValues[$inst->op2] == nil || $knownValues[$inst->op1] == "machine_result" || $knownValues[$inst->op2] == "machine_result") { return nil }
+                $operation = $inst->opcode
+                $lhs = intval($knownValues[$inst->op1])
+                $rhs = intval($knownValues[$inst->op2])
+                $knownValues[$inst->dest] = "machine_result"
+            } else if ($inst->opcode == "return") {
+                if ($operation == "" || $knownValues[$inst->op1] != "machine_result" || intval($i) + 1 != count($block->instructions)) { return nil }
+                $hasReturn = true
+            } else {
+                return nil
+            }
+            $i = intval($i) + 1
+        }
+        if (!$hasReturn) { return nil }
+
+        var $rangeOK = $lhs >= 0 && $rhs >= 0 && $lhs <= 2147483647 && $rhs <= 2147483647
+        if ($operation == "add_i64" && intval($lhs + $rhs) > 2147483647) { $rangeOK = false }
+        if ($operation == "mul_i64" && intval($lhs * $rhs) > 2147483647) { $rangeOK = false }
+        if (($operation == "sdiv_i64" || $operation == "srem_i64") && $rhs == 0) { $rangeOK = false }
+        if (!$rangeOK) {
+            return $this->fail("wolf machine backend: direct arithmetic requires non-negative 32-bit operands, a non-overflowing add/mul, and a nonzero division/modulus divisor")
+        }
+
+        Arrays::array_push($instructions, new MachineIRInstruction("mov_eax_imm32", $lhs, 0, "i32"))
+        if ($operation == "add_i64") {
+            Arrays::array_push($instructions, new MachineIRInstruction("add_eax_imm32", $rhs, 0, "i32"))
+            Arrays::array_push($instructions, new MachineIRInstruction("mov_edi_eax", 0, 0, "i32"))
+        } else if ($operation == "sub_i64") {
+            Arrays::array_push($instructions, new MachineIRInstruction("sub_eax_imm32", $rhs, 0, "i32"))
+            Arrays::array_push($instructions, new MachineIRInstruction("mov_edi_eax", 0, 0, "i32"))
+        } else if ($operation == "mul_i64") {
+            Arrays::array_push($instructions, new MachineIRInstruction("imul_eax_imm32", $rhs, 0, "i32"))
+            Arrays::array_push($instructions, new MachineIRInstruction("mov_edi_eax", 0, 0, "i32"))
+        } else {
+            Arrays::array_push($instructions, new MachineIRInstruction("cdq", 0, 0, "i32"))
+            Arrays::array_push($instructions, new MachineIRInstruction("mov_ecx_imm32", $rhs, 0, "i32"))
+            Arrays::array_push($instructions, new MachineIRInstruction("idiv_ecx", 0, 0, "i32"))
+            if ($operation == "srem_i64") {
+                Arrays::array_push($instructions, new MachineIRInstruction("mov_edi_edx", 0, 0, "i32"))
+            } else {
+                Arrays::array_push($instructions, new MachineIRInstruction("mov_edi_eax", 0, 0, "i32"))
+            }
+        }
+        Arrays::array_push($instructions, new MachineIRInstruction("exit_status", 0, 0, "i32"))
+        return $this->emitMachineIR($instructions, "", 0)
+    }
+
+    public func scalarLoad($slot, $register) {
+        var $disp = $this->hexLE(0 - intval($slot) * 8, 4)
+        if ($register == "rax") { return "488b85" .. $disp }
+        return "488b8d" .. $disp
+    }
+
+    public func scalarLoadStackArgument($offset) {
+        return "488b85" .. $this->hexLE($offset, 4)
+    }
+
+    public func scalarStore($slot, $register) {
+        var $disp = $this->hexLE(0 - intval($slot) * 8, 4)
+        if ($register == "rax") { return "488985" .. $disp }
+        if ($register == "rdx") { return "488995" .. $disp }
+        if ($register == "rdi") { return "4889bd" .. $disp }
+        if ($register == "rsi") { return "4889b5" .. $disp }
+        if ($register == "rcx") { return "48898d" .. $disp }
+        if ($register == "r8") { return "4c8985" .. $disp }
+        if ($register == "r9") { return "4c898d" .. $disp }
+        return $this->fail("wolf machine backend: unsupported scalar store register '" .. $register .. "'")
+    }
+
+    public func scalarLoadOperand($operand, $slots, $register) {
+        if (wolf_str_starts_with($operand, "%")) {
+            var $slot = $slots[$operand]
+            if ($slot == nil) { return $this->fail("wolf machine backend: machine value has no stack slot: " .. $operand) }
+            return $this->scalarLoad($slot, $register)
+        }
+        var $imm = intval($operand)
+        if ($register == "rax") { return "48b8" .. $this->hexLE($imm, 8) }
+        return "48b9" .. $this->hexLE($imm, 8)
+    }
+
+    public func scalarCompareOpcode($predicate) {
+        if ($predicate == "eq") { return "94" }
+        if ($predicate == "ne") { return "95" }
+        if ($predicate == "slt") { return "9c" }
+        if ($predicate == "sle") { return "9e" }
+        if ($predicate == "sgt") { return "9f" }
+        if ($predicate == "sge") { return "9d" }
+        return ""
+    }
+
+    // Shared x86-64 encoders for typed scalar operations. ABI-specific call
+    // setup stays in the caller; arithmetic and comparison semantics are
+    // identical for System V and Win64.
+    public func encodeTypedBinary($opcode, $left, $right, $slots, $destSlot) {
+        if ($destSlot == nil) { return "" }
+        var $code = $this->scalarLoadOperand($left, $slots, "rax") .. $this->scalarLoadOperand($right, $slots, "rcx")
+        if ($opcode == "add_i64") { $code = $code .. "4801c8" }
+        else if ($opcode == "sub_i64") { $code = $code .. "4829c8" }
+        else if ($opcode == "mul_i64") { $code = $code .. "480fafc1" }
+        else if ($opcode == "sdiv_i64" || $opcode == "srem_i64") { $code = $code .. "489948f7f9" }
+        else { return $this->fail("wolf machine backend: unsupported typed binary operation '" .. $opcode .. "'") }
+        if ($opcode == "srem_i64") { $code = $code .. $this->scalarStore($destSlot, "rdx") }
+        else { $code = $code .. $this->scalarStore($destSlot, "rax") }
+        return $code
+    }
+
+    public func encodeTypedCompare($predicate, $left, $right, $slots, $destSlot) {
+        var $setOpcode = $this->scalarCompareOpcode($predicate)
+        if ($setOpcode == "" || $destSlot == nil) { return "" }
+        return $this->scalarLoadOperand($left, $slots, "rax") .. $this->scalarLoadOperand($right, $slots, "rcx") .. "4839c8" .. "0f" .. $setOpcode .. "c0" .. "480fb6c0" .. $this->scalarStore($destSlot, "rax")
+    }
+
+    // Typed value encoders are shared by the function and control-flow
+    // lowerers. Constants, casts, and local memory therefore have one byte
+    // encoding path on both Linux and Windows x64.
+    public func encodeTypedConstant($opcode, $operand, $slots, $destSlot) {
+        if ($destSlot == nil) { return "" }
+        if (wolf_str_starts_with($operand, "%")) {
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. $this->scalarStore($destSlot, "rax")
+        }
+        var $immediate = intval($operand)
+        if ($opcode == "const_bool") {
+            $immediate = 0
+            if ($operand == "true" || $operand == "1") { $immediate = 1 }
+        }
+        return "48b8" .. $this->hexLE($immediate, 8) .. $this->scalarStore($destSlot, "rax")
+    }
+
+    public func encodeTypedConversion($opcode, $sourceOpcode, $operand, $slots, $destSlot) {
+        if ($destSlot == nil) { return "" }
+        if ($opcode == "int_cast" && $sourceOpcode == "intval") {
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode == "bool_cast" && $sourceOpcode == "boolval") {
+            // Wolf scalar booleans use canonical 0/1 values. boolval maps any
+            // non-zero integer value to 1, matching ordinary truthiness.
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. "4885c00f95c0480fb6c0" .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode == "box_boolean" && $sourceOpcode == "box_bool_i32") {
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. "83e001" .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode == "zero_extend" && $sourceOpcode == "zext_i1_i32") {
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. "83e001" .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode == "zero_extend" && $sourceOpcode == "zext_i32_i64") {
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. "89c0" .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode == "truncate" && $sourceOpcode == "trunc_i64_i32") {
+            // Keep the low 32 bits, then sign-extend into the backend's i64
+            // stack slot so later signed scalar operations see the i32 value.
+            return $this->scalarLoadOperand($operand, $slots, "rax") .. "4863c0" .. $this->scalarStore($destSlot, "rax")
+        }
+        if ($opcode != "int_cast" && $opcode != "bool_cast" && $opcode != "box_boolean" && $opcode != "zero_extend" && $opcode != "truncate") {
+            return $this->fail("wolf machine backend: unsupported typed conversion '" .. $opcode .. "'")
+        }
+        return $this->fail("wolf machine backend: unsupported conversion opcode pair '" .. $sourceOpcode .. "' -> '" .. $opcode .. "'")
+    }
+
+    public func encodeTypedLocalMemory($inst, $valueSlots, $allocaSlots, $destSlot) {
+        if ($inst->opcode == "store_slot") {
+            var $targetSlot = $allocaSlots[$inst->op2]
+            if ($targetSlot == nil) { return "" }
+            return $this->scalarLoadOperand($inst->op1, $valueSlots, "rax") .. $this->scalarStore($targetSlot, "rax")
+        }
+        if ($inst->opcode == "load_slot") {
+            var $sourceSlot = $allocaSlots[$inst->op1]
+            if ($sourceSlot == nil || $destSlot == nil) { return "" }
+            return $this->scalarLoad($sourceSlot, "rax") .. $this->scalarStore($destSlot, "rax")
+        }
+        return $this->fail("wolf machine backend: unsupported typed local-memory operation '" .. $inst->opcode .. "'")
+    }
+
+    // Linux literal output is represented as typed write records plus an
+    // adjacent read-only data region. The lowerer validates WIR shape; this
+    // encoder owns the syscall instruction records and byte serialization.
+    public func encodeLiteralOutput($values, $totalDataLength) {
+        var $instructions = []
+        var $dataHex = ""
+        var $dataOffset = 0
+        var $p = 0
+        while ($p < count($values)) {
+            var $value = $values[$p]
+            var $valueLength = intval(Strings::Length($value))
+            Arrays::array_push($instructions, new MachineIRInstruction("write_literal", $valueLength, $dataOffset, "bytes"))
+            var $i = 0
+            while ($i < $valueLength) {
+                $dataHex = $dataHex .. $this->hexByte(Strings::CharCodeAt($value, $i))
+                $i = intval($i) + 1
+            }
+            $dataOffset = intval($dataOffset) + $valueLength
+            $p = intval($p) + 1
+        }
+        Arrays::array_push($instructions, new MachineIRInstruction("exit_zero", 0, 0, "i32"))
+        return $this->emitMachineIR($instructions, $dataHex, $totalDataLength)
+    }
+
+    public func encodeFramePrologue($frameBytes) {
+        var $code = "55" .. "4889e5"
+        if ($frameBytes > 0) { $code = $code .. "4881ec" .. $this->hexLE($frameBytes, 4) }
+        return $code
+    }
+
+    public func encodeFunctionReturn($value, $slots) {
+        var $code = ""
+        if ($value == "" || $value == "nil" || $value == "null") { $code = "31c0" }
+        else { $code = $this->scalarLoadOperand($value, $slots, "rax") }
+        return $code .. "c9c3"
+    }
+
+    public func encodeEntryReturn($abi, $value, $slots) {
+        if ($abi == "win64") { return $this->encodeFunctionReturn($value, $slots) }
+        if ($value == "" || $value == "nil") { return "48bf0000000000000000b83c0000000f05" }
+        if (wolf_str_starts_with($value, "%")) {
+            return $this->scalarLoadOperand($value, $slots, "rax") .. "4889c7b83c0000000f05"
+        }
+        return "48bf" .. $this->hexLE(intval($value), 8) .. "b83c0000000f05"
+    }
+
+    public func encodeBranchPlaceholder($conditional) {
+        if ($conditional) { return ["0f8500000000", 2, 6] }
+        return ["e900000000", 1, 5]
+    }
+
+    public func encodeEntryStub($abi, $mainOffset) {
+        if ($abi == "win64") {
+            var $callPC = 5
+            var $displacement = intval($mainOffset) - (intval($callPC) + 4)
+            return "4883ec28e8" .. $this->hexLE($displacement, 4) .. "4883c428c3"
+        }
+        var $linuxCallPC = 1
+        var $linuxDisplacement = intval($mainOffset) - (intval($linuxCallPC) + 4)
+        return "e8" .. $this->hexLE($linuxDisplacement, 4) .. "89c7b83c0000000f05"
+    }
+
+    public func patchRel32($code, $fixup, $targetPC) {
+        var $displacement = intval($targetPC) - intval($fixup->pcBase)
+        if ($displacement < -2147483648 || $displacement > 2147483647) {
+            return $this->fail("wolf machine backend: relative branch/call target exceeds x86-64 rel32 range")
+        }
+        var $hexOffset = intval($fixup->offset) * 2
+        return Strings::SubString($code, 0, $hexOffset) .. $this->hexLE($displacement, 4) .. Strings::SubString($code, $hexOffset + 8, Strings::Length($code))
+    }
+
+    public func encodeIncomingParameter($abi, $index) {
+        var $registerArgCount = 6
+        var $register = ""
+        if ($abi == "win64") {
+            $registerArgCount = 4
+            if ($index == 0) { $register = "rcx" }
+            else if ($index == 1) { $register = "rdx" }
+            else if ($index == 2) { $register = "r8" }
+            else if ($index == 3) { $register = "r9" }
+        } else {
+            if ($index == 0) { $register = "rdi" }
+            else if ($index == 1) { $register = "rsi" }
+            else if ($index == 2) { $register = "rdx" }
+            else if ($index == 3) { $register = "rcx" }
+            else if ($index == 4) { $register = "r8" }
+            else if ($index == 5) { $register = "r9" }
+        }
+        if ($index < $registerArgCount) { return $this->scalarStore(intval($index) + 1, $register) }
+        var $stackBase = 16
+        if ($abi == "win64") { $stackBase = 48 }
+        var $offset = intval($stackBase) + (intval($index) - intval($registerArgCount)) * 8
+        return $this->scalarLoadStackArgument($offset) .. $this->scalarStore(intval($index) + 1, "rax")
+    }
+
+    public func encodeTypedCall($abi, $inst, $valueSlots, $destSlot) {
+        var $args = []
+        if ($inst->op2 != "") { $args = Strings::Split($inst->op2, ", ") }
+        var $registerArgCount = 6
+        if ($abi == "win64") { $registerArgCount = 4 }
+        if (count($args) > 64 || ($inst->dest != "" && $destSlot == nil)) { return nil }
+        var $stackArgCount = 0
+        if (count($args) > $registerArgCount) { $stackArgCount = intval(count($args)) - intval($registerArgCount) }
+        var $stackPadding = 0
+        var $code = ""
+        if (intval($stackArgCount) % 2 != 0) {
+            $code = $code .. "4883ec08"
+            $stackPadding = 8
+        }
+        var $stackIndex = intval(count($args)) - 1
+        while ($stackIndex >= $registerArgCount) {
+            var $stackArg = Strings::Split($args[$stackIndex], " ")
+            if (count($stackArg) != 2 || ($stackArg[0] != "ptr" && $stackArg[0] != "i64" && $stackArg[0] != "i32")) { return nil }
+            $code = $code .. $this->scalarLoadOperand($stackArg[1], $valueSlots, "rax") .. "50"
+            $stackIndex = intval($stackIndex) - 1
+        }
+        if ($abi == "win64") { $code = $code .. "4881ec" .. $this->hexLE(32, 4) }
+        var $moveRegs = ["4889c7", "4889c6", "4889c2", "4889c1", "4989c0", "4989c1"]
+        if ($abi == "win64") { $moveRegs = ["4889c1", "4889c2", "4989c0", "4989c1"] }
+        var $argIndex = 0
+        while ($argIndex < count($args) && $argIndex < $registerArgCount) {
+            var $arg = Strings::Split($args[$argIndex], " ")
+            if (count($arg) != 2 || ($arg[0] != "ptr" && $arg[0] != "i64" && $arg[0] != "i32")) { return nil }
+            $code = $code .. $this->scalarLoadOperand($arg[1], $valueSlots, "rax") .. $moveRegs[$argIndex]
+            $argIndex = intval($argIndex) + 1
+        }
+        var $callPC = intval(Strings::Length($code)) / 2
+        $code = $code .. "e800000000"
+        var $cleanup = intval($stackArgCount) * 8 + intval($stackPadding)
+        if ($abi == "win64") { $cleanup = intval($cleanup) + 32 }
+        if ($cleanup > 0) { $code = $code .. "4881c4" .. $this->hexLE($cleanup, 4) }
+        if ($inst->dest != "") { $code = $code .. $this->scalarStore($destSlot, "rax") }
+        return [$code, new MachineIRFixup("call", intval($callPC) + 1, $inst->op1, intval($callPC) + 5)]
+    }
+
+    // Lower scalar WIR blocks using the System V AMD64 integer calling
+    // convention. Arguments arrive in rdi, rsi, rdx, rcx, r8, r9; every WIR
+    // value gets a frame slot, and the result returns in rax. The caller
+    // patches direct-call rel32 fixups after laying out functions.
+    public func lowerScalarCallFunction($fn, $abi) {
+        if (count($fn->blocks) == 0 || count($fn->params) > 64) { return nil }
+        var $provenanceError = $this->validateScalarValueProvenance($fn)
+        if ($provenanceError != "") {
+            $this->lastScalarValidationError = $provenanceError
+            return nil
+        }
+        var $valueSlots = {}
+        var $allocaSlots = {}
+        var $slotCount = 0
+        var $i = 0
+        while ($i < count($fn->params)) {
+            var $parts = Strings::Split($fn->params[$i], " ")
+            if (count($parts) != 2 || $parts[0] != "ptr") { return nil }
+            $slotCount = intval($slotCount) + 1
+            $valueSlots[$parts[1]] = $slotCount
+            $i = intval($i) + 1
+        }
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            if (count($block->instructions) == 0) { return nil }
+            var $terminator = $block->instructions[intval(count($block->instructions)) - 1]
+            if ($terminator->opcode != "return" && $terminator->opcode != "branch" && $terminator->opcode != "branch_if") { return nil }
+            $i = 0
+            while ($i < count($block->instructions)) {
+                var $inst = $block->instructions[$i]
+                if ($inst->opcode == "stack_slot") {
+                    if ($allocaSlots[$inst->dest] == nil) {
+                        $slotCount = intval($slotCount) + 1
+                        $allocaSlots[$inst->dest] = $slotCount
+                    }
+                } else if ($inst->dest != "") {
+                    if ($valueSlots[$inst->dest] == nil) {
+                        $slotCount = intval($slotCount) + 1
+                        $valueSlots[$inst->dest] = $slotCount
+                    }
+                }
+                $i = intval($i) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        var $frameBytes = intval(intval($slotCount) * 8)
+        if ($frameBytes % 16 != 0) { $frameBytes = intval($frameBytes) + 8 }
+        var $code = $this->encodeFramePrologue($frameBytes)
+        // Save incoming parameters before lowering any instruction.
+        $i = 0
+        while ($i < count($fn->params)) {
+            $code = $code .. $this->encodeIncomingParameter($abi, $i)
+            $i = intval($i) + 1
+        }
+        var $callFixups = []
+        var $branchFixups = []
+        var $labelOffsets = {}
+        $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            $labelOffsets[$block->label] = intval(Strings::Length($code)) / 2
+            $i = 0
+            while ($i < count($block->instructions)) {
+                var $inst = $block->instructions[$i]
+                var $destSlot = $valueSlots[$inst->dest]
+                if ($inst->opcode == "stack_slot" || $inst->opcode == "nop") {
+                    // Slots are assigned in the prepass.
+                } else if ($inst->opcode == "const_int" || $inst->opcode == "const_bool") {
+                    var $encodedConstant = $this->encodeTypedConstant($inst->opcode, $inst->op1, $valueSlots, $destSlot)
+                    if ($encodedConstant == "") { return nil }
+                    $code = $code .. $encodedConstant
+                } else if ($inst->opcode == "int_cast" || $inst->opcode == "bool_cast" || $inst->opcode == "box_boolean" || $inst->opcode == "zero_extend" || $inst->opcode == "truncate") {
+                    var $encodedConversion = $this->encodeTypedConversion($inst->opcode, $inst->sourceOpcode, $inst->op1, $valueSlots, $destSlot)
+                    if ($encodedConversion == "") { return nil }
+                    $code = $code .. $encodedConversion
+                } else if ($inst->opcode == "store_slot") {
+                    var $encodedMemory = $this->encodeTypedLocalMemory($inst, $valueSlots, $allocaSlots, $destSlot)
+                    if ($encodedMemory == "") { return nil }
+                    $code = $code .. $encodedMemory
+                } else if ($inst->opcode == "load_slot") {
+                    var $encodedMemory = $this->encodeTypedLocalMemory($inst, $valueSlots, $allocaSlots, $destSlot)
+                    if ($encodedMemory == "") { return nil }
+                    $code = $code .. $encodedMemory
+                } else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64") {
+                if ($destSlot == nil) { return nil }
+                $code = $code .. $this->encodeTypedBinary($inst->opcode, $inst->op1, $inst->op2, $valueSlots, $destSlot)
+                } else if ($inst->opcode == "compare_i1") {
+                    var $compareCode = $this->encodeTypedCompare($inst->predicate, $inst->op1, $inst->op2, $valueSlots, $destSlot)
+                    if ($compareCode == "") { return nil }
+                    $code = $code .. $compareCode
+                } else if ($inst->opcode == "direct_call" && $inst->op1 == "wolf_equals") {
+                    var $eqArgs = Strings::Split($inst->op2, ", ")
+                    if (count($eqArgs) != 2 || $destSlot == nil) { return nil }
+                    var $left = Strings::Split($eqArgs[0], " ")
+                    var $right = Strings::Split($eqArgs[1], " ")
+                    if (count($left) != 2 || count($right) != 2 || $left[0] != "ptr" || $right[0] != "ptr") { return nil }
+                    $code = $code .. $this->scalarLoadOperand($left[1], $valueSlots, "rax") .. $this->scalarLoadOperand($right[1], $valueSlots, "rcx") .. "4839c8" .. "0f94c0" .. "480fb6c0" .. $this->scalarStore($destSlot, "rax")
+                } else if ($inst->opcode == "direct_call") {
+                    var $callBasePC = intval(Strings::Length($code)) / 2
+                    var $callCode = $this->encodeTypedCall($abi, $inst, $valueSlots, $destSlot)
+                    if ($callCode == nil) { return nil }
+                    $code = $code .. $callCode[0]
+                    var $relativeCallFixup = $callCode[1]
+                    Arrays::array_push($callFixups, new MachineIRFixup($relativeCallFixup->kind, intval($callBasePC) + intval($relativeCallFixup->offset), $relativeCallFixup->target, intval($callBasePC) + intval($relativeCallFixup->pcBase)))
+                } else if ($inst->opcode == "branch") {
+                    var $branchPC = intval(Strings::Length($code)) / 2
+                    var $jump = $this->encodeBranchPlaceholder(false)
+                    $code = $code .. $jump[0]
+                    Arrays::array_push($branchFixups, new MachineIRFixup("branch", intval($branchPC) + intval($jump[1]), $inst->op1, intval($branchPC) + intval($jump[2])))
+                } else if ($inst->opcode == "branch_if") {
+                    $code = $code .. $this->scalarLoadOperand($inst->op1, $valueSlots, "rax") .. "4885c0"
+                    var $truePC = intval(Strings::Length($code)) / 2
+                    var $trueJump = $this->encodeBranchPlaceholder(true)
+                    $code = $code .. $trueJump[0]
+                    Arrays::array_push($branchFixups, new MachineIRFixup("branch", intval($truePC) + intval($trueJump[1]), $inst->op2, intval($truePC) + intval($trueJump[2])))
+                    var $falsePC = intval(Strings::Length($code)) / 2
+                    var $falseJump = $this->encodeBranchPlaceholder(false)
+                    $code = $code .. $falseJump[0]
+                    Arrays::array_push($branchFixups, new MachineIRFixup("branch", intval($falsePC) + intval($falseJump[1]), $inst->falseTarget, intval($falsePC) + intval($falseJump[2])))
+                } else if ($inst->opcode == "return") {
+                    $code = $code .. $this->encodeFunctionReturn($inst->op1, $valueSlots)
+                } else {
+                    return nil
+                }
+                $i = intval($i) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        $i = 0
+        while ($i < count($branchFixups)) {
+            var $fixup = $branchFixups[$i]
+            var $targetPC = $labelOffsets[$fixup->target]
+            if ($targetPC == nil) { return $this->fail("wolf machine backend: function branch target is missing: " .. $fixup->target) }
+            $code = $this->patchRel32($code, $fixup, $targetPC)
+            $i = intval($i) + 1
+        }
+        return [$code, $callFixups]
+    }
+
+    public func emitScalarCallProgram($abi) {
+        var $i = 0
+        while ($i < count($this->machineIR->functions)) {
+            var $fn = $this->machineIR->functions[$i]
+            var $j = 0
+            while ($j < $i) {
+                if ($this->machineIR->functions[$j]->name == $fn->name) { return nil }
+                $j = intval($j) + 1
+            }
+            $i = intval($i) + 1
+        }
+        // Check every direct call against the compiled module's signature
+        // before producing bytes; unresolved names and wrong arity fail closed.
+        $i = 0
+        while ($i < count($this->machineIR->functions)) {
+            var $caller = $this->machineIR->functions[$i]
+            var $bi = 0
+            while ($bi < count($caller->blocks)) {
+                var $block = $caller->blocks[$bi]
+                var $ii = 0
+                while ($ii < count($block->instructions)) {
+                    var $inst = $block->instructions[$ii]
+                    if ($inst->opcode == "direct_call") {
+                        var $calleeIndex = -1
+                        var $search = 0
+                        while ($search < count($this->machineIR->functions)) {
+                            if ($this->machineIR->functions[$search]->name == $inst->op1) { $calleeIndex = $search }
+                            $search = intval($search) + 1
+                        }
+                        if ($calleeIndex < 0) { return $this->fail("wolf machine backend: direct call target is not a compiled Wolf function: " .. $inst->op1) }
+                        var $callArgs = []
+                        if ($inst->op2 != "") { $callArgs = Strings::Split($inst->op2, ", ") }
+                        var $callee = $this->machineIR->functions[$calleeIndex]
+                        if (count($callArgs) != count($callee->params)) {
+                            return $this->fail("wolf machine backend: function '" .. $inst->op1 .. "' expects " .. count($callee->params) .. " arguments but received " .. count($callArgs))
+                        }
+                    }
+                    $ii = intval($ii) + 1
+                }
+                $bi = intval($bi) + 1
+            }
+            $i = intval($i) + 1
+        }
+        var $lowered = []
+        $i = 0
+        while ($i < count($this->machineIR->functions)) {
+            var $result = $this->lowerScalarCallFunction($this->machineIR->functions[$i], $abi)
+            if ($result == nil) { return nil }
+            Arrays::array_push($lowered, $result)
+            $i = intval($i) + 1
+        }
+        // The platform entry stub calls WIR main and returns its result.
+        var $entrySize = 14
+        var $mainOffset = -1
+        var $codeSize = intval($entrySize)
+        $i = 0
+        while ($i < count($this->machineIR->functions)) {
+            if ($this->machineIR->functions[$i]->name == "main") { $mainOffset = $codeSize }
+            $codeSize = intval($codeSize) + intval(Strings::Length($lowered[$i][0]) / 2)
+            $i = intval($i) + 1
+        }
+        if ($mainOffset < 0) { return nil }
+        var $code = $this->encodeEntryStub($abi, $mainOffset)
+        var $globalFixups = []
+        var $base = intval($entrySize)
+        $i = 0
+        while ($i < count($this->machineIR->functions)) {
+            var $fnCode = $lowered[$i][0]
+            $code = $code .. $fnCode
+            var $j = 0
+            while ($j < count($lowered[$i][1])) {
+                var $fixup = $lowered[$i][1][$j]
+                Arrays::array_push($globalFixups, new MachineIRFixup($fixup->kind, intval($base) + intval($fixup->offset), $fixup->target, intval($base) + intval($fixup->pcBase)))
+                $j = intval($j) + 1
+            }
+            $base = intval($base) + intval(Strings::Length($fnCode) / 2)
+            $i = intval($i) + 1
+        }
+        $i = 0
+        while ($i < count($globalFixups)) {
+            var $fixup = $globalFixups[$i]
+            var $targetIndex = -1
+            var $search = 0
+            while ($search < count($this->machineIR->functions)) {
+                if ($this->machineIR->functions[$search]->name == $fixup->target) { $targetIndex = $search }
+                $search = intval($search) + 1
+            }
+            if ($targetIndex < 0) { return $this->fail("wolf machine backend: direct call target is not a compiled Wolf function: " .. $fixup->target) }
+            var $targetPC = intval($entrySize)
+            var $offsetIndex = 0
+            while ($offsetIndex < $targetIndex) {
+                $targetPC = intval($targetPC) + intval(Strings::Length($lowered[$offsetIndex][0]) / 2)
+                $offsetIndex = intval($offsetIndex) + 1
+            }
+            $code = $this->patchRel32($code, $fixup, $targetPC)
+            $i = intval($i) + 1
+        }
+        if ($abi == "win64") { return $this->emitWindowsPE($code) }
+        return $this->emitStaticElf($code, "", 0)
+    }
+
+    // Compile scalar WIR to stack-backed x86-64 values. All WIR SSA values and
+    // mutable alloca slots receive distinct frame slots; branches are patched
+    // after block offsets are known, so loops use real backward jumps.
+    public func emitScalarControlFlow($fn, $abi) {
+        if (count($fn->blocks) == 0) { return nil }
+        var $provenanceError = $this->validateScalarValueProvenance($fn)
+        if ($provenanceError != "") {
+            $this->lastScalarValidationError = $provenanceError
+            return nil
+        }
+        var $valueSlots = {}
+        var $allocaSlots = {}
+        var $slotCount = 0
+        var $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            if (count($block->instructions) == 0) { return nil }
+            var $terminator = $block->instructions[intval(count($block->instructions)) - 1]
+            if ($terminator->opcode != "return" && $terminator->opcode != "branch" && $terminator->opcode != "branch_if") { return nil }
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $inst = $block->instructions[$ii]
+                if ($inst->opcode == "stack_slot") {
+                    if ($allocaSlots[$inst->dest] == nil) {
+                        $slotCount = intval($slotCount) + 1
+                        $allocaSlots[$inst->dest] = $slotCount
+                    }
+                } else if ($inst->dest != "") {
+                    if ($valueSlots[$inst->dest] == nil) {
+                        $slotCount = intval($slotCount) + 1
+                        $valueSlots[$inst->dest] = $slotCount
+                    }
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+        if (intval($slotCount) * 8 > 2147483647) { return nil }
+
+        var $code = $this->encodeFramePrologue(intval($slotCount) * 8)
+        var $labelOffsets = {}
+        var $fixups = []
+        $bi = 0
+        while ($bi < count($fn->blocks)) {
+            var $block = $fn->blocks[$bi]
+            $labelOffsets[$block->label] = intval(Strings::Length($code)) / 2
+            var $ii = 0
+            while ($ii < count($block->instructions)) {
+                var $inst = $block->instructions[$ii]
+                var $destSlot = $valueSlots[$inst->dest]
+                if ($inst->opcode == "stack_slot" || $inst->opcode == "nop") {
+                    // Stack reservation was done before code emission.
+                } else if ($inst->opcode == "const_int" || $inst->opcode == "const_bool") {
+                    var $encodedConstant = $this->encodeTypedConstant($inst->opcode, $inst->op1, $valueSlots, $destSlot)
+                    if ($encodedConstant == "") { return nil }
+                    $code = $code .. $encodedConstant
+                } else if ($inst->opcode == "int_cast" || $inst->opcode == "bool_cast" || $inst->opcode == "box_boolean" || $inst->opcode == "zero_extend" || $inst->opcode == "truncate") {
+                    var $encodedConversion = $this->encodeTypedConversion($inst->opcode, $inst->sourceOpcode, $inst->op1, $valueSlots, $destSlot)
+                    if ($encodedConversion == "") { return nil }
+                    $code = $code .. $encodedConversion
+                } else if ($inst->opcode == "store_slot") {
+                    var $encodedMemory = $this->encodeTypedLocalMemory($inst, $valueSlots, $allocaSlots, $destSlot)
+                    if ($encodedMemory == "") { return nil }
+                    $code = $code .. $encodedMemory
+                } else if ($inst->opcode == "load_slot") {
+                    var $encodedMemory = $this->encodeTypedLocalMemory($inst, $valueSlots, $allocaSlots, $destSlot)
+                    if ($encodedMemory == "") { return nil }
+                    $code = $code .. $encodedMemory
+                } else if ($inst->opcode == "add_i64" || $inst->opcode == "sub_i64" || $inst->opcode == "mul_i64" || $inst->opcode == "sdiv_i64" || $inst->opcode == "srem_i64") {
+                    if ($destSlot == nil) { return nil }
+                    $code = $code .. $this->encodeTypedBinary($inst->opcode, $inst->op1, $inst->op2, $valueSlots, $destSlot)
+                } else if ($inst->opcode == "compare_i1") {
+                    var $compareCode = $this->encodeTypedCompare($inst->predicate, $inst->op1, $inst->op2, $valueSlots, $destSlot)
+                    if ($compareCode == "") { return nil }
+                    $code = $code .. $compareCode
+                } else if ($inst->opcode == "direct_call" && $inst->op1 == "wolf_equals") {
+                    var $callArgs = Strings::Split($inst->op2, ", ")
+                    if (count($callArgs) != 2 || $destSlot == nil) { return nil }
+                    var $leftArg = Strings::Split($callArgs[0], " ")
+                    var $rightArg = Strings::Split($callArgs[1], " ")
+                    if (count($leftArg) != 2 || count($rightArg) != 2 || $leftArg[0] != "ptr" || $rightArg[0] != "ptr") { return nil }
+                    $code = $code .. $this->scalarLoadOperand($leftArg[1], $valueSlots, "rax") .. $this->scalarLoadOperand($rightArg[1], $valueSlots, "rcx") .. "4839c8" .. "0f94c0" .. "480fb6c0" .. $this->scalarStore($destSlot, "rax")
+                } else if ($inst->opcode == "branch") {
+                    var $branchPC = intval(Strings::Length($code)) / 2
+                    var $jump = $this->encodeBranchPlaceholder(false)
+                    $code = $code .. $jump[0]
+                    Arrays::array_push($fixups, new MachineIRFixup("branch", intval($branchPC) + intval($jump[1]), $inst->op1, intval($branchPC) + intval($jump[2])))
+                } else if ($inst->opcode == "branch_if") {
+                    $code = $code .. $this->scalarLoadOperand($inst->op1, $valueSlots, "rax") .. "4885c0"
+                    var $truePC = intval(Strings::Length($code)) / 2
+                    var $trueJump = $this->encodeBranchPlaceholder(true)
+                    $code = $code .. $trueJump[0]
+                    Arrays::array_push($fixups, new MachineIRFixup("branch", intval($truePC) + intval($trueJump[1]), $inst->op2, intval($truePC) + intval($trueJump[2])))
+                    var $falsePC = intval(Strings::Length($code)) / 2
+                    var $falseJump = $this->encodeBranchPlaceholder(false)
+                    $code = $code .. $falseJump[0]
+                    Arrays::array_push($fixups, new MachineIRFixup("branch", intval($falsePC) + intval($falseJump[1]), $inst->falseTarget, intval($falsePC) + intval($falseJump[2])))
+                } else if ($inst->opcode == "return") {
+                    $code = $code .. $this->encodeEntryReturn($abi, $inst->op1, $valueSlots)
+                } else {
+                    return nil
+                }
+                $ii = intval($ii) + 1
+            }
+            $bi = intval($bi) + 1
+        }
+
+        var $fi = 0
+        while ($fi < count($fixups)) {
+            var $fixup = $fixups[$fi]
+            var $targetPC = $labelOffsets[$fixup->target]
+            if ($targetPC == nil) { return $this->fail("wolf machine backend: branch target is missing: " .. $fixup->target) }
+            $code = $this->patchRel32($code, $fixup, $targetPC)
+            $fi = intval($fi) + 1
+        }
+        if ($abi == "win64") {
+            // PE entrypoint reserves Win64 shadow space, calls main, and
+            // returns its scalar process status to the loader.
+            var $entrySize = 14
+            $code = $this->encodeEntryStub($abi, $entrySize) .. $code
+            return $this->emitWindowsPE($code)
+        }
+        return $this->emitStaticElf($code, "", 0)
+    }
+
+    public func emitLinuxX64() {
+        $this->prepareMachineIR()
+        if (count($this->machineIR->functions) > 1) {
+            var $callOutput = $this->emitScalarCallProgram("sysv")
+            if ($callOutput != nil) { return $callOutput }
+            return $this->fail("wolf machine backend: named functions support scalar control flow and up to 64 integer arguments; runtime calls and aggregate values are not lowered yet")
+        }
+        if (count($this->machineIR->functions) != 1) {
+            return $this->fail("wolf machine backend: v1 accepts one top-level function; functions and calls are not supported yet")
+        }
+        var $fn = $this->machineIR->functions[0]
+        if ($fn->name != "main") { return $this->fail("wolf machine backend: only the top-level main function is supported") }
+        if (count($fn->blocks) > 1) {
+            var $controlFlowOutput = $this->emitScalarControlFlow($fn, "sysv")
+            if ($controlFlowOutput != nil) { return $controlFlowOutput }
+            return $this->fail("wolf machine backend: this control-flow program uses unsupported WIR; multi-block function calls and non-scalar runtime operations are not lowered yet." .. $this->scalarValidationSuffix())
+        }
+        var $block = $fn->blocks[0]
+        var $instCount = count($block->instructions)
+        var $integerOutput = $this->emitConstantIntegerReturn($block)
+        if ($integerOutput != nil) { return $integerOutput }
+        var $scalarOutput = $this->emitScalarControlFlow($fn, "sysv")
+        if ($scalarOutput != nil) { return $scalarOutput }
+        if ($instCount < 4 || (intval($instCount) - 1) % 3 != 0) {
+            return $this->fail("wolf machine backend: expected literal print expressions followed by return." .. $this->scalarValidationSuffix())
+        }
+        var $ret = $block->instructions[intval($instCount) - 1]
+        if ($ret->opcode != "return") {
+            return $this->fail("wolf machine backend: expected a straight-line literal print script")
+        }
+        var $printCount = intval(intval($instCount - 1) / 3)
+        var $values = []
+        var $totalDataLength = 0
+        var $p = 0
+        while ($p < $printCount) {
+            var $base = intval($p) * 3
+            var $literal = $block->instructions[$base]
+            var $writeCall = $block->instructions[intval($base) + 1]
+            var $newlineCall = $block->instructions[intval($base) + 2]
+            if ($literal->opcode != "literal_string" || $writeCall->opcode != "direct_call" || $writeCall->op1 != "wolf_print_str" || $writeCall->op2 != ("ptr " .. $literal->dest) || $newlineCall->opcode != "direct_call" || $newlineCall->op1 != "wolf_println") {
+                return $this->fail("wolf machine backend: supported forms are literal prints, scalar control flow, and scalar functions with up to 64 integer arguments; runtime calls and non-scalar WIR operations are not lowered yet. Use --emit-llvm for the full backend." .. $this->scalarValidationSuffix())
+            }
+            var $quoted = $literal->op1
+            var $quotedLength = intval(Strings::Length($quoted))
+            if ($quotedLength < 2 || Strings::SubString($quoted, 0, 1) != "\"" || Strings::SubString($quoted, $quotedLength - 1, $quotedLength) != "\"") {
+                return $this->fail("wolf machine backend: malformed string literal in WIR")
+            }
+            var $value = Strings::SubString($quoted, 1, $quotedLength - 1) .. "\n"
+            var $valueLength = intval(Strings::Length($value))
+            if ($valueLength > 2147483647) { return $this->fail("wolf machine backend: string exceeds Linux write limit") }
+            var $j = 0
+            while ($j < $valueLength) {
+                if (Strings::CharCodeAt($value, $j) > 127) {
+                    return $this->fail("wolf machine backend: v1 accepts ASCII string literals only")
+                }
+                $j = intval($j) + 1
+            }
+            Arrays::array_push($values, $value)
+            $totalDataLength = intval($totalDataLength) + $valueLength
+            $p = intval($p) + 1
+        }
+
+        return $this->encodeLiteralOutput($values, $totalDataLength)
+    }
+
+    public func emitWindowsX64() {
+        $this->prepareMachineIR()
+        if (count($this->machineIR->functions) > 1) {
+            var $callOutput = $this->emitScalarCallProgram("win64")
+            if ($callOutput != nil) { return $callOutput }
+        }
+        if (count($this->machineIR->functions) == 1 && $this->machineIR->functions[0]->name == "main") {
+            var $controlFlowOutput = $this->emitScalarControlFlow($this->machineIR->functions[0], "win64")
+            if ($controlFlowOutput != nil) { return $controlFlowOutput }
+        }
+        return $this->fail("wolf machine backend: Windows PE/COFF currently supports scalar functions and control flow; literal printing, runtime calls, aggregates, and unsupported WIR forms are not lowered yet." .. $this->scalarValidationSuffix())
+    }
+}

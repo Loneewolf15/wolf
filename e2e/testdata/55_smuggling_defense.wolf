@@ -1,0 +1,7 @@
+// Simple server to test smuggling defense
+func handler($req_id: int, $res_id: int) {
+    wolf_http_res_status($res_id, 200)
+    wolf_http_res_write($res_id, "OK")
+}
+
+wolf_http_serve(19080, handler)

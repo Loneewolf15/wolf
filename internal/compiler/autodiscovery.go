@@ -89,13 +89,13 @@ func (c *Compiler) crawlImports(projectRoot string, mainFilename string, mainAST
 				fmt.Printf("wolf: imported %s\n", absResolved)
 			}
 
-			l := lexer.New(string(source), filepath.Base(absResolved))
+			l := lexer.New(string(source), absResolved)
 			tokens, lexErrs := l.Tokenize()
 			if len(lexErrs) > 0 {
 				return fmt.Errorf("lex error in %s: %v", absResolved, lexErrs)
 			}
 
-			p := parser.New(tokens, filepath.Base(absResolved))
+			p := parser.New(tokens, absResolved)
 			fileAST, parseErrs := p.Parse()
 			if len(parseErrs) > 0 {
 				return fmt.Errorf("parse error in %s: %v", absResolved, parseErrs)
@@ -165,7 +165,7 @@ func (c *Compiler) legacyAutoDiscover(projectRoot string, filename string) ([]*p
 	isCompilerInternal := strings.Contains(filepath.ToSlash(filename), "src/compiler")
 	var dirsToScan []string
 	if !isCompilerInternal {
-		dirsToScan = []string{"packages", "config", "libraries", "models", "controllers", "services", "helpers", ".wolf_modules"}
+		dirsToScan = []string{"packages", "config", "libraries", "models", "controllers", "services", "helpers", ".wolf_modules", "stdlib"}
 	} else {
 		// Scan projectRoot (.) when building the compiler (e.g. from e2e/ test runner)
 		dirsToScan = []string{"."}
@@ -195,9 +195,15 @@ func (c *Compiler) legacyAutoDiscover(projectRoot string, filename string) ([]*p
 			if err != nil {
 				return err
 			}
+			fmt.Println("WALKING:", path)
 			if info.IsDir() {
-				if info.Name() == "e2e" || info.Name() == "bench" || info.Name() == "tests" || info.Name() == "test_api" || info.Name() == ".git" || info.Name() == "examples" || info.Name() == "scratch" || info.Name() == "wolf_out" || info.Name() == "wolf_modules" || info.Name() == ".wolf_modules" {
+				if info.Name() == ".git" || info.Name() == ".wolf-cache" || info.Name() == "wolf_out" {
 					return filepath.SkipDir
+				}
+				if path == filepath.Join(projectRoot, info.Name()) {
+					if info.Name() == "e2e" || info.Name() == "bench" || info.Name() == "tests" || info.Name() == "test_api" || info.Name() == "examples" || info.Name() == "scratch" {
+						return filepath.SkipDir
+					}
 				}
 				return nil
 			}
@@ -243,7 +249,7 @@ func (c *Compiler) legacyAutoDiscover(projectRoot string, filename string) ([]*p
 					}
 
 					asts = append(asts, fileAST)
-				} else if strings.HasSuffix(info.Name(), ".go") {
+				} else if !c.DisablePlugins && strings.HasSuffix(info.Name(), ".go") {
 					if strings.HasSuffix(info.Name(), "_test.go") {
 						return nil
 					}

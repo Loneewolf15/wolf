@@ -63,7 +63,7 @@ wolf_http_serve(8080, handle)
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		cmd.Stderr = os.Stderr
-		
+
 		err := cmd.Run()
 		return out.String(), err
 	}
@@ -121,7 +121,7 @@ wolf_http_serve(8080, handle)
 			t.Errorf("expected empty body (exceeds WOLF_MAX_REQUEST_SIZE), got: %s", out)
 		}
 	})
-	
+
 	// Test 4: Malformed method shouldn't crash and should pass through accurately
 	t.Run("MalformedMethod", func(t *testing.T) {
 		out, err := runCGI(map[string]string{

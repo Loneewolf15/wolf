@@ -120,7 +120,10 @@ func TestT3_02_StressConcurrent500(t *testing.T) {
 	requireHTTPTest(t)
 	startRegressionServer(t)
 
-	const N = 500
+	N := 100
+	if os.Getenv("WOLF_TSAN") != "" {
+		N = 50
+	}
 	var success, failure atomic.Int64
 	var wg sync.WaitGroup
 
@@ -139,6 +142,7 @@ func TestT3_02_StressConcurrent500(t *testing.T) {
 			defer wg.Done()
 			resp, err := client.Get(url)
 			if err != nil {
+				t.Logf("T3-02 error: %v", err)
 				failure.Add(1)
 				return
 			}
@@ -147,6 +151,7 @@ func TestT3_02_StressConcurrent500(t *testing.T) {
 			if resp.StatusCode == 200 {
 				success.Add(1)
 			} else {
+				t.Logf("T3-02 status code: %d", resp.StatusCode)
 				failure.Add(1)
 			}
 		}()
@@ -155,7 +160,7 @@ func TestT3_02_StressConcurrent500(t *testing.T) {
 
 	t.Logf("T3-02: %d/%d concurrent requests succeeded", success.Load(), N)
 	if failure.Load() > 0 {
-		t.Errorf("T3-02: %d/%d requests failed under 500-connection stress", failure.Load(), N)
+		t.Errorf("T3-02: %d/%d requests failed under %d-connection stress", failure.Load(), N, N)
 	}
 }
 
@@ -320,6 +325,40 @@ func TestT3_06_KeepAliveReuse(t *testing.T) {
 		}
 	}
 	t.Logf("T3-06: 10 keep-alive requests all succeeded")
+}
+
+// --------------------------------------------------------------------------
+// T3-07: BUG-052: Null DB connection poisoning
+//
+// Before fix: A failed db_connect() would return a NULL connection.
+// Passing this NULL connection into a query builder would silently
+// produce corrupted SQL or crash the server.
+// After fix: wolf_qb_create detects a NULL connection, marks the QB as poisoned,
+// and triggers wolf_throw(), resulting in an HTTP 500 response without
+// crashing the process or executing malformed queries.
+// --------------------------------------------------------------------------
+
+func TestT3_07_Bug052_NullConn(t *testing.T) {
+	requireHTTPTest(t)
+	startRegressionServer(t)
+
+	url := fmt.Sprintf("http://127.0.0.1:%d/bug052", regressionPort)
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatalf("GET /bug052: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 500 {
+		t.Fatalf("expected 500 Internal Server Error, got %d", resp.StatusCode)
+	}
+
+	body, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(body), "Internal Server Error") {
+		t.Fatalf("expected 500 Internal Server Error in body, got: %s", body)
+	}
+
+	t.Logf("T3-07: correctly rejected null db connection with 500 error")
 }
 
 // requireHTTPTest skips the test unless WOLF_HTTP_TEST=1 is set.

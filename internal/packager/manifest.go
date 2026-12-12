@@ -4,9 +4,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 )
 
-// Manifest represents the parsed wolf.json file.
+// FindManifestPath returns the path to the manifest file (wolf.mod or wolf.json).
+func FindManifestPath(dir string) string {
+	modPath := filepath.Join(dir, "wolf.mod")
+	jsonPath := filepath.Join(dir, "wolf.json")
+	if _, err := os.Stat(modPath); err == nil {
+		return modPath
+	}
+	if _, err := os.Stat(jsonPath); err == nil {
+		return jsonPath
+	}
+	return modPath // default to wolf.mod
+}
+
+// Manifest represents the parsed wolf.mod file.
 type Manifest struct {
 	Name         string            `json:"name"`
 	Version      string            `json:"version"`
@@ -19,8 +34,12 @@ type LockFile struct {
 	Locked map[string]string `json:"locked"` // Module URL -> SHA
 }
 
-// ParseManifest parses the wolf.json file.
+// ParseManifest parses either wolf.mod or wolf.json.
 func ParseManifest(path string) (*Manifest, error) {
+	if filepath.Ext(path) == ".mod" {
+		return ParseModFile(path)
+	}
+
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot open %s: %w", path, err)
@@ -38,8 +57,12 @@ func ParseManifest(path string) (*Manifest, error) {
 	return &m, nil
 }
 
-// WriteManifest writes the wolf.json file.
+// WriteManifest writes either wolf.mod or wolf.json.
 func WriteManifest(path string, m *Manifest) error {
+	if strings.HasSuffix(path, ".mod") {
+		return WriteModFile(path, m)
+	}
+
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err

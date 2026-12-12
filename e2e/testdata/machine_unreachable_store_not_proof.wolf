@@ -1,0 +1,6 @@
+var $value: int
+if (1) {
+    return 0
+    $value = 9
+}
+return $value

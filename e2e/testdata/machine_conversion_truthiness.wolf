@@ -1,0 +1,8 @@
+var $score = 0
+if (9) {
+    $score = $score + 37
+}
+if (0) {
+    $score = $score + 91
+}
+return $score

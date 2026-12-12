@@ -1,0 +1,3 @@
+func SharedName() {
+    return "I am pkg1 function"
+}

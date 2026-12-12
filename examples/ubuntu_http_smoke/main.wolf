@@ -1,0 +1,30 @@
+// Standalone Ubuntu API smoke check for the Wolf HTTP runtime.
+// It uses only Wolf's built-in HTTP functions and needs no project imports.
+
+func handle($req: int, $res: int) {
+    $path = wolf_http_req_path($req)
+
+    // The HTTP engine owns GET /health for runtime metrics. Use /ready to
+    // demonstrate an application-owned health route without shadowing it.
+    if $path == "/ready" {
+        wolf_http_res_status($res, 200)
+        wolf_http_res_header($res, "Content-Type", "application/json")
+        wolf_http_res_write($res, "{\"status\":\"ok\",\"service\":\"wolf-ubuntu-smoke\"}")
+        return
+    }
+
+    if $path == "/echo" {
+        $method = wolf_http_req_method($req)
+        $body = wolf_http_req_body($req)
+        wolf_http_res_status($res, 200)
+        wolf_http_res_header($res, "Content-Type", "text/plain; charset=utf-8")
+        wolf_http_res_write($res, "method=" .. $method .. " body=" .. $body)
+        return
+    }
+
+    wolf_http_res_status($res, 404)
+    wolf_http_res_header($res, "Content-Type", "application/json")
+    wolf_http_res_write($res, "{\"error\":\"not found\"}")
+}
+
+wolf_http_serve(18081, handle)

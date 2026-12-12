@@ -1,0 +1,45 @@
+func main() {
+    var $x = 10
+    var $y = 20
+    
+    // Test closure capturing variables
+    var $adder = func($z) {
+        return $x + $y + $z
+    }
+    
+    var $result1 = $adder(5)
+    if ($result1 != 35) {
+        print("Expected 35")
+        return nil
+    }
+    
+    // Test arrow function closure
+    var $multiplier = func($z) => $x * $z
+    var $result2 = $multiplier(2)
+    
+    if ($result2 != 20) {
+        print("Expected 20")
+        return nil
+    }
+    
+    // Test returning a closure
+    var $makeCounter = func() {
+        var $count = 0
+        return func() {
+            $count = $count + 1
+            return $count
+        }
+    }
+    
+    var $counter = $makeCounter()
+    if ($counter() != 1) {
+        print("Expected 1")
+        return nil
+    }
+    if ($counter() != 2) {
+        print("Expected 2")
+        return nil
+    }
+    
+    print("OK")
+}

@@ -427,6 +427,20 @@ func test_parser_return_stmt() {
     if ($ret->values[0]->op != "+") {
         throw("test_parser_return_stmt failed: expected '+' in return expression")
     }
+
+    var $bareSrc = "func quiet() { return }"
+    var $bareLexer = new Lexer($bareSrc, "bare_return.wolf")
+    var $bareTokens = $bareLexer->Tokenize()
+    var $bareParser = new Parser($bareTokens, "bare_return.wolf", $bareSrc)
+    var $bareAst = $bareParser->Parse()
+    if (count($bareParser->Errors()) > 0) {
+        throw("test_parser_return_stmt failed: bare return should parse without errors")
+    }
+    var $bareFn = $bareAst->statements[0]
+    var $bareReturn = $bareFn->body->statements[0]
+    if ($bareReturn->type != "ReturnStmt" || count($bareReturn->values) != 0) {
+        throw("test_parser_return_stmt failed: bare return should contain no values")
+    }
     print("PASS: test_parser_return_stmt")
 }
 

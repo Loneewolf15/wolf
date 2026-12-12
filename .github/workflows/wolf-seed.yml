@@ -1,0 +1,102 @@
+name: Wolf Seed Rebuild
+
+on:
+  workflow_run:
+    workflows: ["Wolf CI"]
+    types: [completed]
+    branches: [main]
+
+jobs:
+  rebuild-from-wolf-seed:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    name: Rebuild from seed (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Check out the exact Wolf CI source revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux compiler dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+            libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Set up Windows compiler dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libmariadbclient
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Add Windows compiler tools to PATH
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $ucrtBin = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
+          if (-not (Test-Path $ucrtBin)) { throw "MSYS2 UCRT64 tools directory not found: $ucrtBin" }
+          $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Rebuild compiler with Wolf and block Go
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          PLATFORM: ${{ matrix.os }}
+          WORKDIR: ${{ runner.temp }}\wolf-seed-rebuild
+        run: python scripts/verify_wolf_seed.py --upstream-run "$env:UPSTREAM_RUN" --source-sha "$env:SOURCE_SHA" --platform "$env:PLATFORM" --workdir "$env:WORKDIR"
+        shell: pwsh
+        if: runner.os == 'Windows'
+
+      - name: Rebuild compiler with Wolf and block Go
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          PLATFORM: ${{ matrix.os }}
+          WORKDIR: ${{ runner.temp }}/wolf-seed-rebuild
+        run: python scripts/verify_wolf_seed.py --upstream-run "$UPSTREAM_RUN" --source-sha "$SOURCE_SHA" --platform "$PLATFORM" --workdir "$WORKDIR"
+        shell: bash
+        if: runner.os == 'Linux'
+
+      - name: Attest Wolf-built seed bundle
+        uses: actions/attest@v4
+        with:
+          subject-path: ${{ runner.temp }}/wolf-seed-rebuild/wolf-seed-*
+
+      - name: Upload Wolf-built seed bundle and provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolf-seed-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/wolf-seed-rebuild/wolf-seed-*
+            ${{ runner.temp }}/wolf-seed-rebuild/wolf-seed-provenance.txt
+          if-no-files-found: error
+          retention-days: 30

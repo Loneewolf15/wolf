@@ -8,7 +8,20 @@ on:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: wolftest
+          MYSQL_DATABASE: wolftest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
     steps:
       - uses: actions/checkout@v4
 
@@ -22,12 +35,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Test compiler seed verification helpers
+        run: python -m unittest discover -s scripts -p test_verify_wolf_seed.py -v
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             clang \
             llvm \
+            liburing-dev \
             libcurl4-openssl-dev \
             libsodium-dev \
             libhiredis-dev \
@@ -48,7 +65,18 @@ jobs:
       - name: Build
         run: make build
 
+      - name: Build Wolf compiler for direct machine-code checks
+        run: go run ./cmd/wolf build src/compiler/main.wolf --bootstrap
+
+      - name: Verify Wolf-generated Linux machine code
+        run: bash e2e/machine_code_smoke.sh
+
       - name: Test
+        env:
+          WOLF_DB_HOST: 127.0.0.1
+          WOLF_DB_USER: root
+          WOLF_DB_PASS: wolftest
+          WOLF_DB_NAME: wolftest
         run: |
           # pythonenv tests do real pip installs (~10 min total).
           # Use -timeout 30m so they don't blow the default 10m budget.
@@ -75,3 +103,270 @@ jobs:
 
       - name: Cross-Platform Build
         run: make build-all
+
+  compiler-self-host:
+    name: Compiler self-host (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Linux compiler dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+            libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Set up Windows compiler dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libmariadbclient
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Record bootstrap inputs
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          if ($env:MSYS2_LOCATION) {
+            $ucrtBin = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
+            if (-not (Test-Path $ucrtBin)) {
+              throw "MSYS2 UCRT64 tools directory not found: $ucrtBin"
+            }
+            $env:PATH = "$ucrtBin;$env:PATH"
+            $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Append
+          }
+          $checkoutChanges = git status --porcelain
+          if ($checkoutChanges) {
+            throw 'Hosted self-host job must start from a clean checkout.'
+          }
+          "revision: $(git rev-parse HEAD)" | Set-Content compiler-bootstrap-provenance.txt
+          "runner: ${{ runner.os }} ${{ runner.arch }}" | Add-Content compiler-bootstrap-provenance.txt
+          go version | Add-Content compiler-bootstrap-provenance.txt
+          "go directive: $(Select-String -Path go.mod -Pattern '^go ' | ForEach-Object { $_.Line })" | Add-Content compiler-bootstrap-provenance.txt
+          $missing = @()
+          $nativeLinkers = @()
+          foreach ($tool in @('llvm-as', 'opt', 'llc', 'gcc', 'clang', 'cc')) {
+            $command = Get-Command $tool -ErrorAction SilentlyContinue
+            if ($command) {
+              if ($tool -in @('gcc', 'clang', 'cc')) { $nativeLinkers += $tool }
+              "tool: $tool => $($command.Source)" | Add-Content compiler-bootstrap-provenance.txt
+              & $command.Source --version 2>&1 | Select-Object -First 2 | Add-Content compiler-bootstrap-provenance.txt
+            } elseif ($tool -in @('llvm-as', 'opt', 'llc')) {
+              $missing += $tool
+            }
+          }
+          if ($nativeLinkers.Count -eq 0) {
+            $missing += 'native C linker (gcc, clang, or cc)'
+          }
+          if ($missing.Count -gt 0) {
+            throw "Missing required compiler tools: $($missing -join ', ')"
+          }
+          'checkout: clean' | Add-Content compiler-bootstrap-provenance.txt
+
+      - name: Install Go dependencies
+        run: go mod download
+
+      - name: Verify Wolf A/B/C compiler bootstrap
+        env:
+          WOLF_SELFHOST_FRESH: "1"
+        shell: pwsh
+        run: |
+          go test -timeout 50m ./cmd/wolf -run '^TestSelfHostCompiler$' -count=1 2>&1 |
+            Tee-Object -FilePath compiler-self-host-test.log
+          if ($LASTEXITCODE -ne 0) {
+            "test result: FAILED (exit $LASTEXITCODE)" | Add-Content compiler-bootstrap-provenance.txt
+            exit $LASTEXITCODE
+          }
+          "test result: PASSED" | Add-Content compiler-bootstrap-provenance.txt
+
+      - name: Record generated compiler hashes
+        if: always()
+        shell: pwsh
+        run: |
+          Get-ChildItem .wolf-cache/runs -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(main|wolf-selfhost-[bc])(\.exe)?$' } |
+            Sort-Object FullName |
+            ForEach-Object {
+              $hash = Get-FileHash $_.FullName -Algorithm SHA256
+              "compiler artifact: $($_.FullName)" | Add-Content compiler-bootstrap-provenance.txt
+              "sha256: $($hash.Hash)" | Add-Content compiler-bootstrap-provenance.txt
+            }
+          Get-ChildItem .wolf-cache/runs -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(bootstrap-build|native-selfhost).*\.(log|ll)$' } |
+            ForEach-Object { "artifact: $($_.FullName)" | Add-Content compiler-bootstrap-provenance.txt }
+
+      - name: Package relocatable Wolf compiler bundle
+        shell: pwsh
+        run: |
+          $prefixes = @(Get-ChildItem .wolf-cache/runs -Directory -ErrorAction Stop | ForEach-Object {
+            Join-Path $_.FullName 'wolf_out/relocated-prefix'
+          } | Where-Object {
+            $compilerName = if ($env:RUNNER_OS -eq 'Windows') { 'wolf.exe' } else { 'wolf' }
+            (Test-Path (Join-Path $_ "bin/$compilerName")) -and
+              (Test-Path (Join-Path $_ 'lib/wolf/selfhost-toolchain.json'))
+          })
+          if ($prefixes.Count -ne 1) {
+            throw "Expected exactly one verified relocated compiler prefix; found $($prefixes.Count)."
+          }
+          $prefix = $prefixes[0]
+          $manifestPath = Join-Path $prefix 'lib/wolf/selfhost-toolchain.json'
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $packageInfo = @(
+            "revision: $(git rev-parse HEAD)"
+            "host: ${{ runner.os }} ${{ runner.arch }}"
+            "compiler: $($manifest.compiler)"
+            "runtime: $($manifest.runtime_object)"
+            "llvm-as: required on PATH"
+            "llc: required on PATH"
+            "linker: $($manifest.linker)"
+            'system libraries: see selfhost-toolchain.json link_args'
+            'Go: not required after the compiler bundle is built'
+          )
+          $packageInfo | Set-Content (Join-Path $prefix 'PACKAGE-INFO.txt')
+          if ($env:RUNNER_OS -eq 'Windows') {
+            Compress-Archive -Path (Join-Path $prefix '*') -DestinationPath wolf-toolchain-windows-x64.zip
+            $bundlePath = 'wolf-toolchain-windows-x64.zip'
+          } else {
+            tar -czf wolf-toolchain-linux-x64.tar.gz -C $prefix .
+            if ($LASTEXITCODE -ne 0) { throw 'Could not archive the Linux compiler prefix.' }
+            $bundlePath = 'wolf-toolchain-linux-x64.tar.gz'
+          }
+          $bundleHash = (Get-FileHash $bundlePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "bundle sha256: $bundleHash" | Add-Content compiler-bootstrap-provenance.txt
+
+          # Exercise the exact archive bytes that will be uploaded below.
+          $smokeRoot = Join-Path $env:RUNNER_TEMP ('wolf-bundle-smoke-' + [guid]::NewGuid().ToString('N'))
+          $extractDir = Join-Path $smokeRoot 'extracted'
+          $projectDir = Join-Path $smokeRoot 'project'
+          $guardDir = Join-Path $smokeRoot 'guard'
+          New-Item -ItemType Directory -Path $extractDir,$projectDir,$guardDir -Force | Out-Null
+          if ($env:RUNNER_OS -eq 'Windows') {
+            Expand-Archive -LiteralPath $bundlePath -DestinationPath $extractDir
+            $compilerPath = Join-Path $extractDir 'bin/wolf.exe'
+            $guardName = 'go.cmd'
+            "@echo unexpected Go invocation 1>&2`r`n@exit /b 97`r`n" | Set-Content (Join-Path $guardDir $guardName)
+            $fixtureOutput = Join-Path $projectDir 'bundle-smoke.exe'
+          } else {
+            tar -xzf $bundlePath -C $extractDir
+            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Linux compiler archive.' }
+            $compilerPath = Join-Path $extractDir 'bin/wolf'
+            $guardName = 'go'
+            "#!/bin/sh`necho 'unexpected Go invocation' >&2`nexit 97`n" | Set-Content (Join-Path $guardDir $guardName)
+            chmod +x (Join-Path $guardDir $guardName)
+            if ($LASTEXITCODE -ne 0) { throw 'Could not make the Go sentinel executable.' }
+            $fixtureOutput = Join-Path $projectDir 'bundle-smoke'
+          }
+          $manifestPath = Join-Path $extractDir 'lib/wolf/selfhost-toolchain.json'
+          $compilerSource = Join-Path $env:GITHUB_WORKSPACE 'src/compiler/main.wolf'
+          $compilerProject = Join-Path $env:GITHUB_WORKSPACE 'src/compiler'
+          $generationB = Join-Path $projectDir 'wolf-b'
+          $generationC = Join-Path $projectDir 'wolf-c'
+          if ($env:RUNNER_OS -eq 'Windows') { $generationB += '.exe'; $generationC += '.exe' }
+          $fixtureSource = Join-Path $projectDir 'main.wolf'
+          'print("wolf-bundle-ok")' | Set-Content $fixtureSource
+          $oldPath = $env:PATH
+          try {
+            $env:PATH = "$guardDir$([IO.Path]::PathSeparator)$oldPath"
+            $buildB = & $compilerPath build --manifest $manifestPath --project $compilerProject --strict --no-opt -o $generationB $compilerSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Extracted generation A failed to build B: $buildB" }
+            $buildC = & $generationB build --manifest $manifestPath --project $compilerProject --strict --no-opt -o $generationC $compilerSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Generation B failed to build C: $buildC" }
+            $hashB = (Get-FileHash $generationB -Algorithm SHA256).Hash.ToLowerInvariant()
+            $hashC = (Get-FileHash $generationC -Algorithm SHA256).Hash.ToLowerInvariant()
+            "generation B sha256: $hashB" | Add-Content compiler-bootstrap-provenance.txt
+            "generation C sha256: $hashC" | Add-Content compiler-bootstrap-provenance.txt
+            if ($hashB -ne $hashC) {
+              throw "Stage 2 compiler mismatch: B sha256=$hashB; C sha256=$hashC"
+            }
+            'Stage 2 reproducibility: B and C are byte-identical' | Add-Content compiler-bootstrap-provenance.txt
+            $buildOutput = & $generationC build --manifest $manifestPath --project $projectDir --strict -o $fixtureOutput $fixtureSource 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "Generation C failed to build fixture: $buildOutput" }
+            $fixtureResult = & $fixtureOutput 2>&1
+            if ($LASTEXITCODE -ne 0 -or ($fixtureResult -join "`n").Trim() -ne 'wolf-bundle-ok') {
+              throw "Extracted compiler fixture failed: exit=$LASTEXITCODE output=$fixtureResult"
+            }
+          } finally {
+            $env:PATH = $oldPath
+          }
+          "Go-blocked A-to-B-to-C bundle smoke: passed ($($fixtureResult -join ' '))" | Add-Content compiler-bootstrap-provenance.txt
+
+      - name: Upload compiler bootstrap provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiler-self-host-${{ matrix.os }}
+          path: |
+            compiler-bootstrap-provenance.txt
+            compiler-self-host-test.log
+            .wolf-cache/runs/**/bootstrap-build.log
+            .wolf-cache/runs/**/native-selfhost*.log
+            .wolf-cache/runs/**/native-selfhost*.ll
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload relocatable compiler bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: wolf-toolchain-${{ matrix.os }}
+          path: wolf-toolchain-*
+          if-no-files-found: error
+          retention-days: 30
+
+  attest-compiler-bundles:
+    name: Attest compiler bundles
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [compiler-self-host]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Download verified platform bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wolf-toolchain-*
+          path: seed-artifacts
+
+      - name: Download bootstrap provenance
+        uses: actions/download-artifact@v4
+        with:
+          pattern: compiler-self-host-*
+          path: seed-provenance
+
+      - name: Require both platform bundles
+        shell: bash
+        run: |
+          test -f seed-artifacts/wolf-toolchain-ubuntu-24.04/wolf-toolchain-linux-x64.tar.gz
+          test -f seed-artifacts/wolf-toolchain-windows-2025/wolf-toolchain-windows-x64.zip
+
+      - name: Attest compiler bundle provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: seed-artifacts/**/wolf-toolchain-*
+
+      - name: Attest compiler bootstrap provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: seed-provenance/**/compiler-bootstrap-provenance.txt

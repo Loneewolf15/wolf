@@ -6,14 +6,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"wolf"
+)
+
+var (
+	assetExtractMu       sync.Mutex
+	assetsExtractedCache string
 )
 
 // ensureAssetsExtracted extracts the embedded runtime and third_party files
 // into a temporary cache directory if they don't already exist.
 // Returns the path to the cache directory.
 func ensureAssetsExtracted() (string, error) {
+	assetExtractMu.Lock()
+	defer assetExtractMu.Unlock()
+	if assetsExtractedCache != "" {
+		return assetsExtractedCache, nil
+	}
 	cacheDir := filepath.Join(os.TempDir(), "wolf_compiler_assets")
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		return "", err
@@ -57,6 +68,7 @@ func ensureAssetsExtracted() (string, error) {
 	// It's possible that include doesn't exist if we aren't bundling it, so ignore errors here
 	_ = extractFS(wolf.Assets, "third_party/include", filepath.Join(thirdPartyDir, "include"))
 
+	assetsExtractedCache = cacheDir
 	return cacheDir, nil
 }
 

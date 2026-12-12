@@ -25,9 +25,14 @@ class Parser {
         $program->statements = []
 
         while (!$this->isAtEnd()) {
+            var $before = intval($this->current)
             var $stmt = $this->parseStatement()
             if ($stmt != nil) {
                 Arrays::array_push($program->statements, $stmt)
+            }
+            if (intval($this->current) <= $before) {
+                $this->addError("parser could not advance past token")
+                if (!$this->isAtEnd()) { $this->advance() }
             }
         }
         return $program
@@ -35,6 +40,13 @@ class Parser {
 
     public func Errors() {
         return $this->errors
+    }
+
+    public func guardProgress($before, $context) {
+        if (intval($this->current) <= intval($before) && !$this->isAtEnd()) {
+            $this->addError("parser made no progress in " .. $context)
+            $this->advance()
+        }
     }
 
     // ========== Precedence Levels (Pratt) ==========
@@ -169,7 +181,7 @@ class Parser {
     public func parseReturnStmt() {
         $this->advance() // consume 'return'
         var $values = []
-        if (!$this->check(TokenType::SEMICOLON) && !$this->isAtEnd()) {
+        if (!$this->check(TokenType::SEMICOLON) && !$this->check(TokenType::RBRACE) && !$this->isAtEnd()) {
             var $val = $this->parseExpression(0)
             Arrays::array_push($values, $val)
             // multi-return: return $a, $b
@@ -196,9 +208,14 @@ class Parser {
         $this->expect(TokenType::LBRACE, "expected '{'")
         var $stmts = []
         while (!$this->check(TokenType::RBRACE) && !$this->isAtEnd()) {
+            var $before = intval($this->current)
             var $s = $this->parseStatement()
             if ($s != nil) {
                 Arrays::array_push($stmts, $s)
+            }
+            if (intval($this->current) <= $before) {
+                $this->addError("parser could not advance inside block")
+                if (!$this->isAtEnd()) { $this->advance() }
             }
         }
         $this->expect(TokenType::RBRACE, "expected '}'")
@@ -230,9 +247,15 @@ class Parser {
 
     public func parseIfStmt() {
         $this->advance() // consume 'if'
-        $this->expect(TokenType::LPAREN, "expected '(' after if")
+        var $hasParen = false
+        if ($this->check(TokenType::LPAREN)) {
+            $this->advance()
+            $hasParen = true
+        }
         var $cond = $this->parseExpression(0)
-        $this->expect(TokenType::RPAREN, "expected ')' after if condition")
+        if ($hasParen) {
+            $this->expect(TokenType::RPAREN, "expected ')' after if condition")
+        }
         var $body = $this->parseBlock()
 
         var $node = new IfStmt($cond, $body)
@@ -244,9 +267,15 @@ class Parser {
             $this->advance() // consume 'else'
             if ($this->check(TokenType::IF)) {
                 $this->advance() // consume 'if'
-                $this->expect(TokenType::LPAREN, "expected '(' after else if")
+                var $hasEifParen = false
+                if ($this->check(TokenType::LPAREN)) {
+                    $this->advance()
+                    $hasEifParen = true
+                }
                 var $eic = $this->parseExpression(0)
-                $this->expect(TokenType::RPAREN, "expected ')' after else if condition")
+                if ($hasEifParen) {
+                    $this->expect(TokenType::RPAREN, "expected ')' after else if condition")
+                }
                 var $eib = $this->parseBlock()
                 Arrays::array_push($node->elseIfs, new ElseIfClause($eic, $eib))
             } else {
@@ -402,6 +431,7 @@ class Parser {
     public func parseParamList() {
         var $params = []
         while (!$this->check(TokenType::RPAREN) && !$this->isAtEnd()) {
+            var $before = intval($this->current)
             var $pTok = $this->expect(TokenType::DOLLAR_IDENT, "expected parameter name")
             var $pName = $this->getDollarIdentName($pTok)
             var $pType = ""
@@ -419,6 +449,7 @@ class Parser {
             if ($this->check(TokenType::COMMA)) {
                 $this->advance()
             }
+            $this->guardProgress($before, "parameter list")
         }
         return $params
     }
@@ -578,7 +609,9 @@ class Parser {
         $this->expect(TokenType::LBRACE, "expected '{' to open class body")
 
         while (!$this->check(TokenType::RBRACE) && !$this->isAtEnd()) {
+            var $before = intval($this->current)
             $this->parseClassMember($node)
+            $this->guardProgress($before, "class body")
         }
 
         $this->expect(TokenType::RBRACE, "expected '}' to close class body")
@@ -720,7 +753,7 @@ class Parser {
             if ($rawLen > 2) {
                 $inner2 = Strings::Substring($raw, 1, $rawLen - 1)
             }
-            return new StringLiteral($inner2)
+            return new StringLiteral($this->decodeStringEscapes($inner2))
         }
         if ($tt == TokenType::BOOL_TRUE) {
             $this->advance()
@@ -978,6 +1011,37 @@ class Parser {
         return Strings::Substring($this->source, $tok->start, $endIdx)
     }
 
+    // Decode the same single-character escapes as the Go lexer so the
+    // self-hosted parser gives string literals identical runtime values.
+    public func decodeStringEscapes($raw) {
+        var $decoded = ""
+        var $i = 0
+        var $length = intval(Strings::Length($raw))
+        while ($i < $length) {
+            var $code = Strings::CharCodeAt($raw, $i)
+            if ($code == 92 && intval($i) + 1 < $length) {
+                var $nextCode = Strings::CharCodeAt($raw, intval($i) + 1)
+                var $next = Strings::SubString($raw, intval($i) + 1, intval($i) + 2)
+                if ($nextCode == 110) {
+                    $decoded = $decoded .. "\n"
+                } else if ($nextCode == 116) {
+                    $decoded = $decoded .. "\t"
+                } else if ($nextCode == 114) {
+                    $decoded = $decoded .. "\r"
+                } else if ($nextCode == 92 || $nextCode == 34 || $nextCode == 123 || $nextCode == 36) {
+                    $decoded = $decoded .. $next
+                } else {
+                    $decoded = $decoded .. "\\" .. $next
+                }
+                $i = intval($i) + 2
+            } else {
+                $decoded = $decoded .. Strings::SubString($raw, $i, intval($i) + 1)
+                $i = intval($i) + 1
+            }
+        }
+        return $decoded
+    }
+
     // DOLLAR_IDENT tokens include the leading '$'; strip it for the name
     public func getDollarIdentName($tok) {
         var $raw = $this->getTokenText($tok)
@@ -1017,7 +1081,7 @@ class Parser {
     }
 
     public func check($t) {
-        return $this->peek()->type == $t
+        return wolf_token_type_eq($this->peek()->type, $t)
     }
 
     public func expect($t, $msg) {
@@ -1038,7 +1102,7 @@ class Parser {
     }
 
     public func isAtEnd() {
-        return $this->peek()->type == TokenType::EOF
+        return wolf_token_type_eq($this->peek()->type, TokenType::EOF)
     }
 
     public func addError($msg) {

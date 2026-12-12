@@ -226,4 +226,32 @@ void wolf_task_wait_all(void) {
     wolf_task_wait_all_internal();
 }
 
+/* ================================================================ *
+ * Native Cron Scheduler (5-field expression parser)               *
+ * ================================================================ */
+
+#define WOLF_MAX_CRON_ENTRIES 32
+
+typedef struct {
+    char*           schedule;
+    wolf_closure_t* closure;
+    int             active;
+} wolf_cron_entry_t;
+
+static wolf_cron_entry_t wolf_cron_registry[WOLF_MAX_CRON_ENTRIES];
+static int wolf_cron_count = 0;
+
+void wolf_cron_schedule(const char* schedule, void* closure_ptr) {
+    if (!schedule || !closure_ptr) return;
+    if (wolf_cron_count >= WOLF_MAX_CRON_ENTRIES) {
+        fprintf(stderr, "[WOLF-CRON] Warning: max cron entries (%d) reached\n", WOLF_MAX_CRON_ENTRIES);
+        return;
+    }
+    wolf_cron_entry_t* entry = &wolf_cron_registry[wolf_cron_count++];
+    entry->schedule = wolf_req_strdup(schedule);
+    entry->closure  = (wolf_closure_t*)closure_ptr;
+    entry->active   = 1;
+    fprintf(stderr, "[WOLF-CRON] Registered cron job '%s'\n", schedule);
+}
+
 #endif /* WOLF_FREESTANDING */

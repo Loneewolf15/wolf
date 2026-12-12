@@ -6,10 +6,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -180,7 +178,7 @@ func runScriptMode(c *compiler.Compiler, filename, outDir, watchRoot string) err
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 		cmd.Stdin = os.Stdin
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		configureDevProcess(cmd)
 		if err := cmd.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "wolf dev: failed to start binary: %v\n", err)
 			return
@@ -196,7 +194,7 @@ func runScriptMode(c *compiler.Compiler, filename, outDir, watchRoot string) err
 		mu.Lock()
 		defer mu.Unlock()
 		if runningCmd != nil && runningCmd.Process != nil {
-			_ = syscall.Kill(-runningCmd.Process.Pid, syscall.SIGKILL)
+			_ = terminateDevProcess(runningCmd)
 			_ = runningCmd.Wait()
 			runningCmd = nil
 		}
@@ -207,7 +205,7 @@ func runScriptMode(c *compiler.Compiler, filename, outDir, watchRoot string) err
 
 	// Handle graceful shutdown on Ctrl-C
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigChan, devShutdownSignals()...)
 	go func() {
 		<-sigChan
 		stopBinary()
@@ -286,19 +284,17 @@ func runHMRMode(c *compiler.Compiler, cfg *config.WolfConfig, filename, outDir, 
 	hostCmd.Stdout = os.Stdout
 	hostCmd.Stderr = os.Stderr
 	hostCmd.Env = append(os.Environ(), "WOLF_APP_SO_PATH="+appSoPath)
-	hostCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureDevProcess(hostCmd)
 	if err := hostCmd.Start(); err != nil {
 		return fmt.Errorf("failed to start host shell: %w", err)
 	}
 
 	// Handle graceful shutdown on Ctrl-C
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	signal.Notify(sigChan, devShutdownSignals()...)
 	go func() {
 		<-sigChan
-		if hostCmd.Process != nil {
-			_ = syscall.Kill(-hostCmd.Process.Pid, syscall.SIGKILL)
-		}
+		_ = terminateDevProcess(hostCmd)
 		os.Exit(0)
 	}()
 
@@ -334,13 +330,7 @@ func runHMRMode(c *compiler.Compiler, cfg *config.WolfConfig, filename, outDir, 
 			}
 
 			// Signal host shell to hot-reload
-			if hostCmd.Process != nil {
-				if runtime.GOOS == "windows" {
-					hostCmd.Process.Signal(os.Interrupt)
-				} else {
-					hostCmd.Process.Signal(syscall.SIGUSR1)
-				}
-			}
+			_ = signalDevReload(hostCmd)
 		}
 	}()
 

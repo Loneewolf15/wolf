@@ -27,6 +27,10 @@ func New(root string, interval time.Duration) *Watcher {
 	}
 }
 
+// Close exists for API compatibility with the Linux event-based watcher.
+// The polling watcher owns no persistent system resources to release.
+func (w *Watcher) Close() error { return nil }
+
 // Watch blocks and polls the filesystem. When a `.wolf` or `wolf.json` file changes,
 // it invokes the onChange callback with the modified path.
 func (w *Watcher) Watch(ctx context.Context, onChange func(string)) {

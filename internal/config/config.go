@@ -24,10 +24,13 @@ type WolfConfig struct {
 // Written once by `wolf new`, never changed unless the user is intentionally
 // retargeting their project (e.g. from script to api).
 type TargetConfig struct {
-	Mode   string // "api" | "script" | "mcu" — determines the runtime contract
-	Arch   string // "native" | "arm-cortex-m4" | "riscv32" | "wasm" — cross-compile target
-	Shared bool   // If true, compile as a dynamically loaded shared library (.so) instead of an executable
-	Static bool   // If true, compile as a fully statically linked binary using musl
+	Mode         string // "api" | "script" | "mcu" — determines the runtime contract
+	Arch         string // "native" | "arm-cortex-m4" | "riscv32" | "wasm" — cross-compile target
+	Shared       bool   // If true, compile as a dynamically loaded shared library (.so) instead of an executable
+	Static       bool   // If true, compile as a fully statically linked binary using musl
+	CGI          bool   // If true, compile with the CGI I/O adapter instead of the HTTP engine
+	Freestanding bool   // If true, compile for bare-metal targets, stripping OS dependencies
+	ArenaSize    int    // The size in bytes for the pre-allocated memory arena (for freestanding)
 }
 
 // AppConfig holds general application identity.

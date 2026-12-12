@@ -29,6 +29,7 @@ type Expression interface {
 // Program is the root AST node — a list of top-level statements.
 type Program struct {
 	Statements []Statement
+	Namespace  string
 	Pos_       lexer.Position
 }
 
@@ -327,6 +328,17 @@ type SuperviseBlockStmt struct {
 func (s *SuperviseBlockStmt) nodeType() string    { return "SuperviseBlockStmt" }
 func (s *SuperviseBlockStmt) Pos() lexer.Position { return s.Pos_ }
 func (s *SuperviseBlockStmt) stmtNode()           {}
+
+// CronBlockStmt represents: @cron "*/5 * * * *" { ... } or @cron("*/5 * * * *") { ... }
+type CronBlockStmt struct {
+	Schedule string // e.g. "*/5 * * * *"
+	Body     *BlockStmt
+	Pos_     lexer.Position
+}
+
+func (s *CronBlockStmt) nodeType() string    { return "CronBlockStmt" }
+func (s *CronBlockStmt) Pos() lexer.Position { return s.Pos_ }
+func (s *CronBlockStmt) stmtNode()           {}
 
 // SpawnStmt represents: spawn fn(args...)
 type SpawnStmt struct {
@@ -700,3 +712,13 @@ type PrintExpr struct {
 func (e *PrintExpr) nodeType() string    { return "PrintExpr" }
 func (e *PrintExpr) Pos() lexer.Position { return e.Pos_ }
 func (e *PrintExpr) exprNode()           {}
+
+// SafeBlockExpr represents: @safe { ... }
+type SafeBlockExpr struct {
+	Pos_ lexer.Position
+	Expr Expression
+}
+
+func (s *SafeBlockExpr) nodeType() string    { return "SafeBlockExpr" }
+func (s *SafeBlockExpr) Pos() lexer.Position { return s.Pos_ }
+func (s *SafeBlockExpr) exprNode()           {}

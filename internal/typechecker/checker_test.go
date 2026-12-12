@@ -1,6 +1,7 @@
 package typechecker
 
 import (
+	"strings"
 	"testing"
 
 	"wolf/internal/lexer"
@@ -273,5 +274,98 @@ try {
 		for _, e := range errs {
 			t.Errorf("Unexpected error: %s", e.Error())
 		}
+	}
+}
+
+func TestN1Detection(t *testing.T) {
+	errs := checkSource(t, `
+$users = [1, 2, 3]
+foreach $users as $id {
+	$result = db_query($db, "SELECT * FROM items WHERE user_id = " + $id)
+}
+`)
+	if len(errs) != 1 {
+		t.Fatalf("Expected 1 warning, got %d", len(errs))
+	}
+	if !errs[0].IsWarning {
+		t.Errorf("Expected N+1 detection to be a warning")
+	}
+	expected := "N+1 detected: DB query 'db_query()' inside loop"
+	if !strings.Contains(errs[0].Error(), expected) {
+		t.Errorf("Expected warning containing %q, got: %v", expected, errs[0].Error())
+	}
+}
+
+func TestMatchExhaustiveness(t *testing.T) {
+	tests := []struct {
+		name     string
+		src      string
+		expected int
+		errMsg   string
+	}{
+		{
+			name: "Exhaustive match",
+			src: `
+enum RideStatus { PENDING, ACTIVE, COMPLETED }
+$status = RideStatus::PENDING
+match $status {
+	RideStatus::PENDING => { }
+	RideStatus::ACTIVE => { }
+	RideStatus::COMPLETED => { }
+}
+`,
+			expected: 0,
+		},
+		{
+			name: "Exhaustive match with wildcard",
+			src: `
+enum RideStatus { PENDING, ACTIVE, COMPLETED }
+$status = RideStatus::PENDING
+match $status {
+	RideStatus::PENDING => { }
+	_ => { }
+}
+`,
+			expected: 0,
+		},
+		{
+			name: "Non-exhaustive match missing variant",
+			src: `
+enum RideStatus { PENDING, ACTIVE, COMPLETED }
+$status = RideStatus::PENDING
+match $status {
+	RideStatus::PENDING => { }
+	RideStatus::ACTIVE => { }
+}
+`,
+			expected: 1,
+			errMsg:   "non-exhaustive match: missing variant(s) RideStatus::COMPLETED",
+		},
+		{
+			name: "Mixed enum types error",
+			src: `
+enum RideStatus { PENDING, ACTIVE }
+enum OtherStatus { BAD, GOOD }
+$status = RideStatus::PENDING
+match $status {
+	RideStatus::PENDING => { }
+	OtherStatus::GOOD => { }
+}
+`,
+			expected: 1,
+			errMsg:   "mixed enum types in match statement",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := checkSource(t, tc.src)
+			if len(errs) != tc.expected {
+				t.Fatalf("Expected %d errors, got %d. Errors: %v", tc.expected, len(errs), errs)
+			}
+			if tc.expected > 0 && !strings.Contains(errs[0].Error(), tc.errMsg) {
+				t.Errorf("Expected error to contain %q, got: %v", tc.errMsg, errs[0].Error())
+			}
+		})
 	}
 }

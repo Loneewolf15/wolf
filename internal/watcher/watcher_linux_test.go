@@ -16,7 +16,6 @@ import (
 	"time"
 )
 
-
 type safeBuffer struct {
 	b bytes.Buffer
 	m sync.Mutex
@@ -112,10 +111,10 @@ func TestWatcher_ENOSPCWarns(t *testing.T) {
 
 	dir := t.TempDir()
 	w := New(dir, time.Second)
-	
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	
+
 	go w.Watch(ctx, func(p string) {})
 	time.Sleep(50 * time.Millisecond)
 
@@ -137,7 +136,7 @@ func TestWatcher_CloseDuringBlockedRead(t *testing.T) {
 		}()
 
 		time.Sleep(2 * time.Millisecond) // let the read actually block
-		
+
 		cancel() // Cancel the context to unblock the watcher loop
 
 		select {

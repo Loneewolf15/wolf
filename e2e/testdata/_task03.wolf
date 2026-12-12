@@ -1,0 +1,10 @@
+func main() {
+    print("Testing TASK-03 N+1 Query Detection")
+    var $conn = db_connect("mock", "", "", "")
+    var $i = 0
+    while ($i < 12) {
+        $conn->builder("users")->where("id", "1")->get()
+        $i = $i + 1
+    }
+    print("Done")
+}

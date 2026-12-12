@@ -11,7 +11,7 @@ import (
 
 const smugglingPort = 19080
 
-// startSmugglingServer compiles and starts 55_smuggling_defense.wolf.
+// startSmugglingServer compiles and starts a simple server for smuggling tests.
 func startSmugglingServer(t *testing.T) {
 	t.Helper()
 	compileAndStartServer(t, "testdata/55_smuggling_defense.wolf", smugglingPort)

@@ -30,13 +30,14 @@ var goPluginMu sync.Mutex
 
 // Compiler orchestrates the full Wolf compilation pipeline.
 type Compiler struct {
-	StrictMode  bool
-	OutDir      string // default: wolf_out/
-	Verbose     bool
-	Config      *config.WolfConfig // loaded from wolf.config + env vars
-	ProjectRoot string             // Root directory of the project for autodiscovery
-	GoPlugins   []string           // Discovered .go files for Zero-Friction C/Go interop
-	VFS         map[string]string  // Virtual File System for LSP unsaved file content
+	StrictMode     bool
+	OutDir         string // default: wolf_out/
+	Verbose        bool
+	Config         *config.WolfConfig // loaded from wolf.config + env vars
+	ProjectRoot    string             // Root directory of the project for autodiscovery
+	GoPlugins      []string           // Discovered .go files for Zero-Friction C/Go interop
+	DisablePlugins bool               // Disable Go plugin autodiscovery & build (for bootstrap / self-hosting)
+	VFS            map[string]string  // Virtual File System for LSP unsaved file content
 }
 
 // New creates a Compiler with defaults and no config file.
@@ -75,9 +76,29 @@ type CompileResult struct {
 	RequiresRedis bool               // AST auto-linking flag for Redis features
 }
 
+func isSelfHostedCompilerSource(filename string) bool {
+	clean := strings.ToLower(filepath.ToSlash(filepath.Clean(filename)))
+	parts := strings.Split(clean, "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == "src" && parts[i+1] == "compiler" {
+			return true
+		}
+	}
+	return false
+}
+
 // Compile runs the full pipeline: source → tokens → AST → resolve → typecheck → WIR → LLVM IR.
 func (c *Compiler) Compile(source, filename string) (*CompileResult, error) {
 	result := &CompileResult{}
+	if isSelfHostedCompilerSource(filename) && c.Config != nil {
+		// The compiler executable is a command-line tool, not an API application.
+		// Keep this automatic so a repository-level API wolf.config cannot pull
+		// the HTTP server into the compiler bootstrap on any host OS.
+		c.Config.Target.Mode = "script"
+		// The compiler itself does not need to open a database. The mock driver
+		// keeps its CLI runtime independent of platform-specific DB client APIs.
+		c.Config.DB.Driver = "mssql"
+	}
 	fmt.Printf(">> Phase 1: Lexing %s\n", filename)
 
 	// Phase 1: Lex
@@ -106,7 +127,9 @@ func (c *Compiler) Compile(source, filename string) (*CompileResult, error) {
 	fmt.Printf(">> Phase 2.5: AutoDiscover\n")
 	// Phase 2.5: Auto-Discover Libraries and Controllers
 	projectRoot := c.ProjectRoot
-	if projectRoot == "" {
+	if isSelfHostedCompilerSource(filename) {
+		projectRoot = filepath.Dir(filename)
+	} else if projectRoot == "" {
 		projectRoot = filepath.Dir(filename)
 	}
 	discoveredASTs, err := c.AutoDiscover(projectRoot, filename, program)
@@ -114,6 +137,13 @@ func (c *Compiler) Compile(source, filename string) (*CompileResult, error) {
 		result.Errors = append(result.Errors, err.Error())
 		return result, fmt.Errorf("autodiscovery failed: %w", err)
 	}
+
+	// Apply namespace rewrites for isolation (T-07)
+	// We prepend the main program to ensure it's also rewritten, but with an empty namespace
+	// so its main() doesn't get prefixed.
+	allASTs := append([]*parser.Program{program}, discoveredASTs...)
+	rewriter := NewNamespaceRewriter(allASTs)
+	rewriter.Rewrite()
 
 	var allDiscovered []parser.Statement
 	for _, ast := range discoveredASTs {
@@ -141,11 +171,17 @@ func (c *Compiler) Compile(source, filename string) (*CompileResult, error) {
 	res := resolver.New(filename)
 	res.SetStrictMode(c.StrictMode)
 	resolveErrors := res.Resolve(program)
-	if len(resolveErrors) > 0 {
-		for _, e := range resolveErrors {
+	var hardResolveErrors []*lexer.WolfError
+	for _, e := range resolveErrors {
+		if e.IsWarning {
+			fmt.Fprintf(os.Stderr, "%s\n", e.Error())
+		} else {
 			result.Errors = append(result.Errors, e.Error())
+			hardResolveErrors = append(hardResolveErrors, e)
 		}
-		return result, fmt.Errorf("resolver errors: %d errors found", len(resolveErrors))
+	}
+	if len(hardResolveErrors) > 0 {
+		return result, fmt.Errorf("resolver errors: %d errors found", len(hardResolveErrors))
 	}
 
 	fmt.Printf(">> Phase 4: Typecheck\n")
@@ -184,6 +220,7 @@ func (c *Compiler) Compile(source, filename string) (*CompileResult, error) {
 	if c.Config != nil {
 		llvmEmit.CompilerMode = c.Config.Target.Mode
 		llvmEmit.Shared = c.Config.Target.Shared
+		llvmEmit.IsCGI = c.Config.Target.CGI
 	}
 	llvmEmit.TargetTriple = detectTargetTriple()
 	llvmSource := llvmEmit.Emit(irProgram)
@@ -239,13 +276,20 @@ func (c *Compiler) Check(source, filename string) (*CompileResult, error) {
 	discoveredASTs, err := c.AutoDiscover(projectRoot, filename, program)
 	if err != nil {
 		fmt.Printf("wolf: autodiscovery warning: %v\n", err)
-	} else {
-		var allDiscovered []parser.Statement
-		for _, ast := range discoveredASTs {
-			allDiscovered = append(allDiscovered, ast.Statements...)
-		}
-		program.Statements = append(allDiscovered, program.Statements...)
 	}
+
+	// Apply namespace rewrites for isolation (T-07)
+	// We prepend the main program to ensure it's also rewritten, but with an empty namespace
+	// so its main() doesn't get prefixed.
+	allASTs := append([]*parser.Program{program}, discoveredASTs...)
+	rewriter := NewNamespaceRewriter(allASTs)
+	rewriter.Rewrite()
+
+	var allDiscovered []parser.Statement
+	for _, ast := range discoveredASTs {
+		allDiscovered = append(allDiscovered, ast.Statements...)
+	}
+	program.Statements = append(allDiscovered, program.Statements...)
 
 	fmt.Printf(">> Phase 2.8: Dispatchers\n")
 	factoryFunc := generateModelFactoryAST(program)
@@ -257,12 +301,18 @@ func (c *Compiler) Check(source, filename string) (*CompileResult, error) {
 	res := resolver.New(filename)
 	res.SetStrictMode(c.StrictMode)
 	resolveErrors := res.Resolve(program)
-	if len(resolveErrors) > 0 {
-		for _, e := range resolveErrors {
+	var hardResolveErrors []*lexer.WolfError
+	for _, e := range resolveErrors {
+		result.Diagnostics = append(result.Diagnostics, e)
+		if e.IsWarning {
+			fmt.Fprintf(os.Stderr, "%s\n", e.Error())
+		} else {
 			result.Errors = append(result.Errors, e.Error())
-			result.Diagnostics = append(result.Diagnostics, e)
+			hardResolveErrors = append(hardResolveErrors, e)
 		}
-		return result, fmt.Errorf("resolver errors: %d errors found", len(resolveErrors))
+	}
+	if len(hardResolveErrors) > 0 {
+		return result, fmt.Errorf("resolver errors: %d errors found", len(hardResolveErrors))
 	}
 
 	fmt.Printf(">> Phase 4: Typecheck\n")
@@ -467,8 +517,10 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 
 	useStatic := false
 	if bundledPath != "" {
-		if _, err := os.Stat(filepath.Join(bundledPath, "libsodium.a")); err == nil {
-			useStatic = true
+		if c.Config != nil && c.Config.Target.Static {
+			if _, err := os.Stat(filepath.Join(bundledPath, "libsodium.a")); err == nil {
+				useStatic = true
+			}
 		}
 	}
 
@@ -486,29 +538,10 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 			dbLibs = filepath.Join(bundledPath, "libmariadb.a")
 			dbCflags = "-I" + filepath.Join(bundledPath, "../../include")
 		} else {
-			dbLibs = "-lmysqlclient"
-			for _, mysqlConfig := range []string{"/opt/lampp/bin/mysql_config", "/usr/local/mysql/bin/mysql_config", "mariadb_config", "mysql_config"} {
-				if path, err := exec.LookPath(mysqlConfig); err == nil {
-					if out, err := exec.Command(path, "--cflags").Output(); err == nil {
-						dbCflags = strings.TrimSpace(string(out))
-					}
-					if out, err := exec.Command(path, "--libs").Output(); err == nil {
-						dbLibs = strings.TrimSpace(string(out))
-					}
-					break
-				}
-			}
+			dbCflags, dbLibs = getMysqlConfig()
 		}
 	} else if driver == "postgres" {
-		dbLibs = "-lpq"
-		if path, err := exec.LookPath("pg_config"); err == nil {
-			if out, err := exec.Command(path, "--includedir").Output(); err == nil {
-				dbCflags = "-I" + strings.TrimSpace(string(out))
-			}
-			if out, err := exec.Command(path, "--libdir").Output(); err == nil {
-				dbLibs = "-L" + strings.TrimSpace(string(out)) + " -lpq"
-			}
-		}
+		dbCflags, dbLibs = getPgConfig()
 	} else if driver == "mssql" {
 		// Mock MSSQL - no library needed yet
 		dbCflags = ""
@@ -519,8 +552,6 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 	if result.RequiresRedis {
 		redisLibs = "-lhiredis"
 	}
-
-
 
 	sslLibs, sslCflags := getPkgConfig("openssl")
 	sodiumLibs, sodiumCflags := getPkgConfig("libsodium")
@@ -613,6 +644,9 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 	if c.Config != nil && c.Config.Target.Shared {
 		rtArgs = append(rtArgs, "-DWOLF_HOST_SHELL")
 	}
+	if isSelfHostedCompilerSource(filename) {
+		rtArgs = append(rtArgs, "-DWOLF_COMPILER_TOOL=1")
+	}
 
 	// Get cache key BEFORE adding dynamic paths
 	var rtCacheHit bool
@@ -654,8 +688,47 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 		fmt.Printf("wolf: compiled wolf_runtime.c → %s\n", runtimeObj)
 	}
 
+	// A self-host bootstrap records optional API and CGI runtime objects so the
+	// Wolf-native driver can link those targets without rebuilding C at app
+	// build time. Failure to produce an optional target must not break the
+	// script compiler bootstrap; the manifest will make unavailable targets
+	// fail with a clear message.
+	var runtimeAPIObj, runtimeCGIObj string
+	if isSelfHostedCompilerSource(filename) && len(rtArgs) >= 3 {
+		baseRuntimeArgs := rtArgs[:len(rtArgs)-3] // strip -o <runtimeObj> <runtimeC>
+		compileVariant := func(target, output string) bool {
+			_ = os.Remove(output)
+			args := make([]string, 0, len(baseRuntimeArgs)+4)
+			for _, arg := range baseRuntimeArgs {
+				if strings.HasPrefix(arg, "-DWOLF_BUILD_TARGET_") || arg == "-DWOLF_COMPILER_TOOL=1" {
+					continue
+				}
+				args = append(args, arg)
+			}
+			args = append(args, "-D"+target, "-o", output, runtimeC)
+			cmd := exec.Command(cc, args...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				_ = os.Remove(output)
+				fmt.Printf("wolf: %s runtime variant unavailable: %v\n%s\n", target, err, string(out))
+				return false
+			}
+			return true
+		}
+		apiPath := filepath.Join(outDir, "wolf_runtime_api.o")
+		if compileVariant("WOLF_BUILD_TARGET_API", apiPath) {
+			runtimeAPIObj = apiPath
+		}
+		cgiPath := filepath.Join(outDir, "wolf_runtime_cgi.o")
+		if compileVariant("WOLF_BUILD_TARGET_CGI", cgiPath) {
+			runtimeCGIObj = cgiPath
+		}
+	}
+
 	// Link everything into final binary
 	binaryPath := filepath.Join(outDir, baseName)
+	if runtime.GOOS == "windows" && filepath.Ext(binaryPath) == "" {
+		binaryPath += ".exe"
+	}
 	if c.Config != nil && c.Config.Target.Shared {
 		binaryPath += ".so"
 	}
@@ -670,8 +743,11 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 			linkArgs = append(linkArgs, "-undefined", "dynamic_lookup")
 		}
 	} else {
-		linkArgs = append(append([]string{}, zigArgs...), "-o", binaryPath, objFile, runtimeObj, "-pthread", "-g")
-		if c.Config != nil && c.Config.Target.Static {
+		linkArgs = append(append([]string{}, zigArgs...), "-o", binaryPath, objFile, runtimeObj, "-g")
+		if c.Config == nil || !c.Config.Target.Freestanding {
+			linkArgs = append(linkArgs, "-pthread")
+		}
+		if c.Config != nil && (c.Config.Target.Static || c.Config.Target.Freestanding) {
 			linkArgs = append(linkArgs, "-static")
 		}
 		if hasGoPlugin {
@@ -691,45 +767,63 @@ func (c *Compiler) Build(source, filename string) (*CompileResult, error) {
 		linkArgs = append(linkArgs, prioritizedPath)
 	}
 
-	linkArgs = append(linkArgs, strings.Fields(dbLibs)...)
-	if redisLibs != "" {
-		linkArgs = append(linkArgs, strings.Fields(redisLibs)...)
-	}
-	linkArgs = append(linkArgs, strings.Fields(cryptoLibs)...)
-	// Auto-extract rpath from -L flags in dbLibs so binary finds the DB library at runtime
-	for _, field := range strings.Fields(dbLibs) {
-		if strings.HasPrefix(field, "-L") {
-			libPath := strings.TrimPrefix(field, "-L")
-			libPath = strings.TrimSuffix(libPath, "/")
-			linkArgs = append(linkArgs, "-Wl,-rpath,"+libPath)
+	if c.Config == nil || !c.Config.Target.Freestanding {
+
+		linkArgs = append(linkArgs, strings.Fields(dbLibs)...)
+		if redisLibs != "" {
+			linkArgs = append(linkArgs, strings.Fields(redisLibs)...)
+		}
+		linkArgs = append(linkArgs, strings.Fields(cryptoLibs)...)
+		// Auto-extract rpath from -L flags in dbLibs so binary finds the DB library at runtime
+		for _, field := range strings.Fields(dbLibs) {
+			if strings.HasPrefix(field, "-L") {
+				libPath := strings.TrimPrefix(field, "-L")
+				libPath = strings.TrimSuffix(libPath, "/")
+				linkArgs = append(linkArgs, "-Wl,-rpath,"+libPath)
+			}
+		}
+
+		if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+			linkArgs = append(linkArgs, "-lm")
+			if runtime.GOOS == "linux" {
+				if c.Config != nil && c.Config.Target.Static {
+					linkArgs = append(linkArgs, filepath.Join(bundledPath, "liburing.a"))
+				} else {
+					linkArgs = append(linkArgs, "-luring")
+				}
+			}
+			if httpClientEnabled {
+				if c.Config != nil && c.Config.Target.Static {
+					linkArgs = append(linkArgs, filepath.Join(bundledPath, "libcurl.a"))
+				} else {
+					linkArgs = append(linkArgs, "-lcurl")
+				}
+			}
+			if c.Config != nil && c.Config.Target.Static {
+				linkArgs = append(linkArgs, filepath.Join(bundledPath, "libz.a"), filepath.Join(bundledPath, "libucontext.a"))
+			}
 		}
 	}
 
-	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
-		linkArgs = append(linkArgs, "-lm")
-		if runtime.GOOS == "linux" {
-			if c.Config != nil && c.Config.Target.Static {
-				linkArgs = append(linkArgs, filepath.Join(bundledPath, "liburing.a"))
-			} else {
-				linkArgs = append(linkArgs, "-luring")
-			}
-		}
-		if httpClientEnabled {
-			if c.Config != nil && c.Config.Target.Static {
-				linkArgs = append(linkArgs, filepath.Join(bundledPath, "libcurl.a"))
-			} else {
-				linkArgs = append(linkArgs, "-lcurl")
-			}
-		}
-		if c.Config != nil && c.Config.Target.Static {
-			linkArgs = append(linkArgs, filepath.Join(bundledPath, "libz.a"), filepath.Join(bundledPath, "libucontext.a"))
-		}
+	// The runtime uses POSIX regex.h for normal (non-compiler-tool) builds.
+	// MinGW ships that API in libregex, but does not link it implicitly. Keep
+	// the dependency Windows-only; compiler-tool and freestanding runtimes use
+	// stubs or omit the regex implementation entirely.
+	if runtime.GOOS == "windows" && !isSelfHostedCompilerSource(filename) &&
+		(c.Config == nil || !c.Config.Target.Freestanding) {
+		linkArgs = append(linkArgs, "-lregex")
 	}
+	linkArgs = reproducibleWindowsLinkArgs(runtime.GOOS, linkArgs)
 
 	linkCmd := exec.Command(cc, linkArgs...)
 	fmt.Printf("wolf: linker command: %v\n", linkCmd.Args)
 	if out, err := linkCmd.CombinedOutput(); err != nil {
 		return result, fmt.Errorf("linking failed: %s\n%s", err, string(out))
+	}
+	if isSelfHostedCompilerSource(filename) {
+		if err := writeSelfHostToolchainManifest(outDir, binaryPath, runtimeObj, runtimeAPIObj, runtimeCGIObj, cc, linkCmd.Args[1:]); err != nil {
+			return result, err
+		}
 	}
 
 	if c.Config != nil && c.Config.Target.Shared {
@@ -806,8 +900,13 @@ func (c *Compiler) Run(source, filename string) error {
 // configCFlags returns -D flags that bake wolf.config values into wolf_runtime.c
 // at compile time. Called nil-safe — returns nil when no config is loaded.
 func (c *Compiler) configCFlags() []string {
+	var testFlags []string
+	if os.Getenv("WOLF_HTTP_TEST") != "" {
+		testFlags = append(testFlags, "-DWOLF_RATE_RPS=100000", "-DWOLF_RATE_BURST=100000")
+	}
+
 	if c.Config == nil {
-		return nil
+		return testFlags
 	}
 	cfg := c.Config
 	var driverFlag string
@@ -826,16 +925,31 @@ func (c *Compiler) configCFlags() []string {
 	//   MCU    → no OS primitives: no pthreads, no epoll, static heap only
 	targetFlag := "-DWOLF_BUILD_TARGET_SCRIPT" // safe default
 	var mcuFlags []string
-	switch cfg.Target.Mode {
-	case "api":
-		targetFlag = "-DWOLF_BUILD_TARGET_API"
-	case "cgi":
+	if cfg.Target.CGI {
+		// CGI programs need the HTTP request/response API and CGI adapter in
+		// the native runtime, even though the source target mode may otherwise
+		// default to script.
 		targetFlag = "-DWOLF_BUILD_TARGET_CGI"
-	case "fastcgi":
-		targetFlag = "-DWOLF_BUILD_TARGET_FASTCGI"
-	case "mcu":
+	} else {
+		switch cfg.Target.Mode {
+		case "api":
+			targetFlag = "-DWOLF_BUILD_TARGET_API"
+		case "cgi":
+			targetFlag = "-DWOLF_BUILD_TARGET_CGI"
+		case "fastcgi":
+			targetFlag = "-DWOLF_BUILD_TARGET_FASTCGI"
+		case "mcu":
+			targetFlag = "-DWOLF_BUILD_TARGET_MCU"
+			mcuFlags = append(mcuFlags, "-DWOLF_FREESTANDING=1")
+		}
+	}
+
+	if cfg.Target.Freestanding {
 		targetFlag = "-DWOLF_BUILD_TARGET_MCU"
 		mcuFlags = append(mcuFlags, "-DWOLF_FREESTANDING=1")
+		if cfg.Target.ArenaSize > 0 {
+			mcuFlags = append(mcuFlags, fmt.Sprintf("-DWOLF_MCU_STATIC_HEAP_KB=%d", cfg.Target.ArenaSize/1024))
+		}
 	}
 
 	flags := []string{
@@ -864,6 +978,7 @@ func (c *Compiler) configCFlags() []string {
 	}
 
 	flags = append(flags, mcuFlags...)
+	flags = append(flags, testFlags...)
 	return flags
 }
 
@@ -917,12 +1032,36 @@ func boolToInt(b bool) int {
 // ========== Build helpers ==========
 
 func findCC() string {
-	for _, cc := range []string{"clang", "gcc", "cc"} {
+	// The Windows runner can have a separate LLVM/Clang installation on PATH
+	// whose resource headers do not match the selected MinGW/UCRT system
+	// headers. Prefer the UCRT GCC toolchain there; keep Clang first on Unix.
+	candidates := []string{"clang", "gcc", "cc"}
+	if runtime.GOOS == "windows" {
+		candidates = []string{"gcc", "clang", "cc"}
+	}
+	for _, cc := range candidates {
 		if path, err := exec.LookPath(cc); err == nil {
 			return path
 		}
 	}
 	return "cc"
+}
+
+// reproducibleWindowsLinkArgs disables the PE timestamp emitted by MinGW's
+// GNU linker. Without it, two compiler generations can emit identical LLVM
+// and object code but produce different executable hashes solely because
+// they were linked at different times.
+func reproducibleWindowsLinkArgs(goos string, args []string) []string {
+	if goos != "windows" {
+		return args
+	}
+	const flag = "-Wl,--no-insert-timestamp"
+	for _, arg := range args {
+		if arg == flag {
+			return args
+		}
+	}
+	return append(args, flag)
 }
 
 func hasLLC() bool {
@@ -1016,7 +1155,7 @@ func getPkgConfigVariable(lib, variable string) (string, error) {
 // must invalidate the cache.
 func runtimeCacheKey(runtimeC string, flags []string) (string, error) {
 	h := sha256.New()
-	
+
 	// Hash all .c and .h files in the runtime directory
 	runtimeDir := filepath.Dir(runtimeC)
 	err := filepath.Walk(runtimeDir, func(path string, info os.FileInfo, err error) error {
@@ -1063,7 +1202,7 @@ func (c *Compiler) loadConfig(path string) error {
 // compiles them into a c-archive, and parses the resulting header.
 // The shared cache directory is protected by goPluginMu to prevent parallel races.
 func (c *Compiler) buildGoPlugins(irProg *ir.Program) ([]emitter.CGOFunction, error) {
-	if len(c.GoPlugins) == 0 && !irProg.RequiresMLBridge {
+	if c.DisablePlugins || (len(c.GoPlugins) == 0 && !irProg.RequiresMLBridge) {
 		return nil, nil
 	}
 
@@ -1075,24 +1214,74 @@ func (c *Compiler) buildGoPlugins(irProg *ir.Program) ([]emitter.CGOFunction, er
 		return nil, err
 	}
 	cacheDir := filepath.Join(assetsDir, "..", "cache", "go_src")
+
+	archivePath := filepath.Join(assetsDir, "..", "cache", "goplugin.a")
+	headerPath := filepath.Join(assetsDir, "..", "cache", "goplugin.h")
+
+	// Check if we can reuse the existing build
+	needsBuild := false
+	archInfo, err := os.Stat(archivePath)
+
+	// Check if the list of plugins has changed
+	pluginListPath := filepath.Join(assetsDir, "..", "cache", "plugins.list")
+	currentPlugins := strings.Join(c.GoPlugins, "\n")
+
+	if err != nil {
+		needsBuild = true
+	} else {
+		prevPlugins, err := os.ReadFile(pluginListPath)
+		if err != nil || string(prevPlugins) != currentPlugins {
+			needsBuild = true
+		} else {
+			for _, bridgeFile := range []string{"bridge.go", "bridge_cgo.go"} {
+				bridgeSrcPath := filepath.Join(c.ProjectRoot, "internal", "mlbridge", bridgeFile)
+				if stat, err := os.Stat(bridgeSrcPath); err == nil && stat.ModTime().After(archInfo.ModTime()) {
+					needsBuild = true
+					break
+				}
+			}
+			for _, p := range c.GoPlugins {
+				if stat, err := os.Stat(p); err == nil && stat.ModTime().After(archInfo.ModTime()) {
+					needsBuild = true
+					break
+				}
+			}
+		}
+	}
+
+	if !needsBuild {
+		funcs, err := emitter.ParseCGOHeader(headerPath)
+		if err == nil {
+			return funcs, nil
+		}
+		// if parsing fails, fallback to build
+	}
+
 	os.RemoveAll(cacheDir)
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		return nil, err
 	}
 
-	// Copy internal/mlbridge/bridge.go to cacheDir as main_mlbridge.go
-	bridgeSrcPath := filepath.Join(c.ProjectRoot, "internal", "mlbridge", "bridge.go")
-	if bSrc, err := os.ReadFile(bridgeSrcPath); err == nil {
+	// Copy the portable bridge and its optional cgo export into the generated package.
+	for _, bridgeFile := range []string{"bridge.go", "bridge_cgo.go"} {
+		bridgeSrcPath := filepath.Join(c.ProjectRoot, "internal", "mlbridge", bridgeFile)
+		bSrc, readErr := os.ReadFile(bridgeSrcPath)
+		if readErr != nil {
+			bSrc, readErr = os.ReadFile(filepath.Join("..", "internal", "mlbridge", bridgeFile))
+		}
+		if readErr != nil {
+			if bridgeFile == "bridge.go" {
+				fmt.Printf("wolf warning: could not locate internal/mlbridge/bridge.go for ML compilation\n")
+			}
+			continue
+		}
 		bSrcStr := strings.Replace(string(bSrc), "package mlbridge", "package main", 1)
-		os.WriteFile(filepath.Join(cacheDir, "main_mlbridge.go"), []byte(bSrcStr), 0644)
-	} else {
-		// Fallback for tests or local execution
-		bSrc, err := os.ReadFile(filepath.Join("..", "internal", "mlbridge", "bridge.go"))
-		if err == nil {
-			bSrcStr := strings.Replace(string(bSrc), "package mlbridge", "package main", 1)
-			os.WriteFile(filepath.Join(cacheDir, "main_mlbridge.go"), []byte(bSrcStr), 0644)
-		} else {
-			fmt.Printf("wolf warning: could not locate internal/mlbridge/bridge.go for ML compilation\n")
+		destName := "main_mlbridge.go"
+		if bridgeFile == "bridge_cgo.go" {
+			destName = "main_mlbridge_cgo.go"
+		}
+		if err := os.WriteFile(filepath.Join(cacheDir, destName), []byte(bSrcStr), 0644); err != nil {
+			return nil, fmt.Errorf("failed to copy ML bridge source %s: %w", bridgeFile, err)
 		}
 	}
 
@@ -1135,7 +1324,7 @@ func (c *Compiler) buildGoPlugins(irProg *ir.Program) ([]emitter.CGOFunction, er
 		}
 	}
 
-	archivePath := filepath.Join(assetsDir, "..", "cache", "goplugin.a")
+	archivePath = filepath.Join(assetsDir, "..", "cache", "goplugin.a")
 
 	// Build the archive
 	cmd := exec.Command("go", "build", "-buildmode=c-archive", "-o", archivePath, ".")
@@ -1155,9 +1344,10 @@ func (c *Compiler) buildGoPlugins(irProg *ir.Program) ([]emitter.CGOFunction, er
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("failed to compile go plugins: %s\n%s", err, string(out))
 	}
+	os.WriteFile(pluginListPath, []byte(currentPlugins), 0644)
 
 	// Parse the header
-	headerPath := filepath.Join(assetsDir, "..", "cache", "goplugin.h")
+	headerPath = filepath.Join(assetsDir, "..", "cache", "goplugin.h")
 	funcs, err := emitter.ParseCGOHeader(headerPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse cgo header: %w", err)
@@ -1187,4 +1377,47 @@ func copyFile(src, dst string) error {
 	defer out.Close()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+var (
+	mysqlConfigOnce sync.Once
+	mysqlCflags     string
+	mysqlLibs       string
+
+	pgConfigOnce sync.Once
+	pgCflags     string
+	pgLibs       string
+)
+
+func getMysqlConfig() (cflags string, libs string) {
+	mysqlConfigOnce.Do(func() {
+		mysqlLibs = "-lmysqlclient" // Default fallback
+		for _, mysqlConfig := range []string{"/opt/lampp/bin/mysql_config", "/usr/local/mysql/bin/mysql_config", "mariadb_config", "mysql_config"} {
+			if path, err := exec.LookPath(mysqlConfig); err == nil {
+				if out, err := exec.Command(path, "--cflags").Output(); err == nil {
+					mysqlCflags = strings.TrimSpace(string(out))
+				}
+				if out, err := exec.Command(path, "--libs").Output(); err == nil {
+					mysqlLibs = strings.TrimSpace(string(out))
+				}
+				break
+			}
+		}
+	})
+	return mysqlCflags, mysqlLibs
+}
+
+func getPgConfig() (cflags string, libs string) {
+	pgConfigOnce.Do(func() {
+		pgLibs = "-lpq" // Default fallback
+		if path, err := exec.LookPath("pg_config"); err == nil {
+			if out, err := exec.Command(path, "--includedir").Output(); err == nil {
+				pgCflags = "-I" + strings.TrimSpace(string(out))
+			}
+			if out, err := exec.Command(path, "--libdir").Output(); err == nil {
+				pgLibs = "-L" + strings.TrimSpace(string(out)) + " -lpq"
+			}
+		}
+	})
+	return pgCflags, pgLibs
 }

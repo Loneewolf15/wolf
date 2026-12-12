@@ -412,3 +412,31 @@ if $x > 0 {
 		t.Errorf("Expected 2+ conditional branches, got %d in:\n%s", brCount, llSrc)
 	}
 }
+
+func parseAndEmitLLVMWithWarnings(t *testing.T, source string) (string, []string) {
+	t.Helper()
+	irProg := parseAndEmitIR(t, source)
+	le := NewLLVMEmitter()
+	llSrc := le.Emit(irProg)
+	return llSrc, le.Warnings
+}
+
+func TestLLVMEmitNPlus1Warning(t *testing.T) {
+	source := `
+$qb = nil
+for $i = 0; $i < 5; $i++ {
+	$qb->get()
+}`
+	_, warnings := parseAndEmitLLVMWithWarnings(t, source)
+
+	found := false
+	for _, w := range warnings {
+		if strings.Contains(w, "N+1 query detected") && strings.Contains(w, "get") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("Expected N+1 warning for get() inside loop, got: %v", warnings)
+	}
+}

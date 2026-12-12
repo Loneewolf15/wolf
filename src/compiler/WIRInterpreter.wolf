@@ -1,166 +1,298 @@
-// src/compiler/WIRInterpreter.wolf
-// A simple interpreter for testing WolfIR locally without lowering to LLVM
-
+// Small reference executor for the scalar WIR subset used by native backend
+// differential tests. It intentionally reports unsupported instructions.
 class WIRInterpreter {
+    public $module = nil
     public $registers = {}
+    public $memory = {}
+    public $output = ""
+    public $error = ""
 
     public func __construct() {
+        $this->module = nil
         $this->registers = {}
+        $this->memory = {}
+        $this->output = ""
+        $this->error = ""
     }
 
     public func runModule($module) {
+        $this->module = $module
+        $this->registers = {}
+        $this->memory = {}
+        $this->output = ""
+        $this->error = ""
         var $i = 0
         while ($i < count($module->functions)) {
             var $fn = $module->functions[$i]
-            if ($fn->name == "main") {
-                return $this->runFunction($fn)
-            }
+            if ($fn->name == "main") { return $this->runFunction($fn, []) }
             $i = intval($i) + 1
         }
+        $this->error = "WIR module has no main function"
         return nil
     }
 
     public func getBlockIndex($fn, $label) {
         var $i = 0
         while ($i < count($fn->blocks)) {
-            if ($fn->blocks[$i]->label == $label) {
-                return $i
-            }
+            if ($fn->blocks[$i]->label == $label) { return $i }
             $i = intval($i) + 1
         }
         return -1
     }
 
-    public func runFunction($fn) {
-        if (count($fn->blocks) == 0) {
-            return nil
+    public func resolveOperand($op) {
+        if ($op == "") { return nil }
+        if (wolf_str_starts_with($op, "%")) { return $this->registers[$op] }
+        if ($op == "true") { return 1 }
+        if ($op == "false" || $op == "nil" || $op == "null") { return 0 }
+        if (strlen($op) >= 2) {
+            var $firstCharacter = substr($op, 0, 1)
+            if ($firstCharacter == "\"") { return substr($op, 1, strlen($op) - 2) }
         }
-        
-        var $b = 0
-        while ($b >= 0 && $b < count($fn->blocks)) {
-            var $block = $fn->blocks[$b]
-            var $i = 0
-            var $jumped = false
-            
-            while ($i < count($block->instructions)) {
-                var $inst = $block->instructions[$i]
-                
-                if ($inst->opcode == "br") {
-                    $b = intval($this->getBlockIndex($fn, $inst->op1))
-                    $jumped = true
-                    $i = count($block->instructions) // break inner loop
-                } else if ($inst->opcode == "cond_br") {
-                    var $cond = $this->resolveOperand($inst->op1)
-                    var $tL = $inst->op2
-                    var $fL = $inst->type
-                    
-                    if ($cond) {
-                        $b = intval($this->getBlockIndex($fn, $tL))
-                    } else {
-                        $b = intval($this->getBlockIndex($fn, $fL))
-                    }
-                    $jumped = true
-                    $i = count($block->instructions) // break inner loop
-                } else {
-                    var $res = $this->executeInstruction($inst)
-                    if ($inst->opcode == "ret") {
-                        return $res
-                    }
-                }
-                if (!$jumped) {
-                    $i = intval($i) + 1
-                }
+        return intval($op)
+    }
+
+    public func truthValue($value) {
+        if ($value) { return 1 }
+        return 0
+    }
+
+    public func parseCallArguments($encoded) {
+        var $values = []
+        if ($encoded == "") { return $values }
+        var $parts = Strings::Split($encoded, ", ")
+        var $i = 0
+        while ($i < count($parts)) {
+            var $typed = Strings::Split($parts[$i], " ")
+            if (count($typed) < 2) {
+                $this->error = "malformed WIR call argument: " .. $parts[$i]
+                return []
             }
-            if (!$jumped) {
-                $b = intval($b) + 1
-            }
+            Arrays::array_push($values, $this->resolveOperand($typed[intval(count($typed)) - 1]))
+            $i = intval($i) + 1
+        }
+        return $values
+    }
+
+    public func findFunction($name) {
+        if ($this->module == nil) { return nil }
+        var $i = 0
+        while ($i < count($this->module->functions)) {
+            if ($this->module->functions[$i]->name == $name) { return $this->module->functions[$i] }
+            $i = intval($i) + 1
         }
         return nil
     }
 
-    public func resolveOperand($op) {
-        // If operand is a register, return its value
-        if (strlen($op) > 0) {
-            var $firstChar = substr($op, 0, 1)
-            if ($firstChar == "%") {
-                return $this->registers[$op]
-            }
-            
-            // Otherwise it's a literal or nil
-            if ($op == "nil") {
+    public func runFunction($fn, $arguments) {
+        if (count($fn->blocks) == 0) {
+            $this->error = "WIR function '" .. $fn->name .. "' has no blocks"
+            return nil
+        }
+
+        // Each call receives its own register and stack-slot maps. Save the
+        // caller frame so recursion and nested calls cannot overwrite it.
+        var $callerRegisters = $this->registers
+        var $callerMemory = $this->memory
+        $this->registers = {}
+        $this->memory = {}
+        var $pi = 0
+        while ($pi < count($fn->params)) {
+            var $paramParts = Strings::Split($fn->params[$pi], " ")
+            if (count($paramParts) != 2 || $pi >= count($arguments)) {
+                $this->error = "WIR function '" .. $fn->name .. "' received malformed or missing arguments"
+                $this->registers = $callerRegisters
+                $this->memory = $callerMemory
                 return nil
             }
-            
-            // Just integer literal for now
-            return intval($op)
+            $this->registers[$paramParts[1]] = $arguments[$pi]
+            $pi = intval($pi) + 1
         }
+        if (count($arguments) != count($fn->params)) {
+            $this->error = "WIR function '" .. $fn->name .. "' received the wrong number of arguments"
+            $this->registers = $callerRegisters
+            $this->memory = $callerMemory
+            return nil
+        }
+
+        var $blockIndex = 0
+        var $steps = 0
+        var $lastBlock = ""
+        // The bound protects tests from hanging on a broken branch or loop.
+        var $maxSteps = 1000
+        while ($steps < $maxSteps) {
+            if ($blockIndex < 0) { $steps = $maxSteps }
+            else if ($blockIndex >= count($fn->blocks)) { $steps = $maxSteps }
+            else {
+            var $block = $fn->blocks[$blockIndex]
+            $lastBlock = $block->label
+            var $i = 0
+            var $jumped = false
+            while ($i < count($block->instructions)) {
+                var $inst = $block->instructions[$i]
+                if ($inst->opcode == "br") {
+                    $blockIndex = intval($this->getBlockIndex($fn, $inst->op1))
+                    $jumped = true
+                    $i = count($block->instructions)
+                } else if ($inst->opcode == "cond_br") {
+                    var $condition = $this->resolveOperand($inst->op1)
+                    var $target = $inst->type
+                    if ($this->truthValue($condition) == 1) { $target = $inst->op2 }
+                    $blockIndex = intval($this->getBlockIndex($fn, $target))
+                    $jumped = true
+                    $i = count($block->instructions)
+                } else if ($inst->opcode == "ret") {
+                    var $result = $this->resolveOperand($inst->op1)
+                    $this->registers = $callerRegisters
+                    $this->memory = $callerMemory
+                    return $result
+                } else {
+                    $this->executeInstruction($inst)
+                    if ($this->error != "") {
+                        $this->registers = $callerRegisters
+                        $this->memory = $callerMemory
+                        return nil
+                    }
+                }
+                if (!$jumped) { $i = intval($i) + 1 }
+            }
+            if (!$jumped) { $blockIndex = intval($blockIndex) + 1 }
+            if ($blockIndex < 0) {
+                $this->error = "WIR branch targets a missing block"
+            }
+            $steps = intval($steps) + 1
+            }
+        }
+        if ($steps >= $maxSteps) { $this->error = "WIR execution exceeded its step limit in block '" .. $lastBlock .. "'" }
+        $this->registers = $callerRegisters
+        $this->memory = $callerMemory
         return nil
+    }
+
+    public func executeCall($inst) {
+        var $arguments = $this->parseCallArguments($inst->op2)
+        if ($this->error != "") { return nil }
+        if ($inst->op1 == "wolf_print_str") {
+            if (count($arguments) == 1) { $this->output = $this->output .. $arguments[0] }
+            return nil
+        }
+        if ($inst->op1 == "wolf_println") {
+            $this->output = $this->output .. "\n"
+            return nil
+        }
+        if ($inst->op1 == "wolf_equals") {
+            if (count($arguments) != 2) {
+                $this->error = "wolf_equals expects two arguments"
+                return nil
+            }
+            if ($arguments[0] == $arguments[1]) { return 1 }
+            return 0
+        }
+        var $callee = $this->findFunction($inst->op1)
+        if ($callee == nil) {
+            $this->error = "WIR interpreter does not support call target '" .. $inst->op1 .. "'"
+            return nil
+        }
+        return $this->runFunction($callee, $arguments)
     }
 
     public func executeInstruction($inst) {
+        var $left = $this->resolveOperand($inst->op1)
+        var $right = $this->resolveOperand($inst->op2)
         if ($inst->opcode == "alloca") {
-            $this->registers[$inst->dest] = nil
+            $this->memory[$inst->dest] = 0
             return nil
         }
         if ($inst->opcode == "store") {
-            var $val = $this->resolveOperand($inst->op1)
-            $this->registers[$inst->op2] = $val
+            $this->memory[$inst->op2] = $left
             return nil
         }
         if ($inst->opcode == "load") {
-            var $val = $this->resolveOperand($inst->op1)
-            $this->registers[$inst->dest] = $val
+            $this->registers[$inst->dest] = $this->memory[$inst->op1]
             return nil
         }
         if ($inst->opcode == "const_string") {
-            $this->registers[$inst->dest] = $inst->op1
+            $this->registers[$inst->dest] = $this->resolveOperand($inst->op1)
+            return nil
+        }
+        if ($inst->opcode == "box_int" || $inst->opcode == "intval" || $inst->opcode == "trunc_i64_i32" || $inst->opcode == "zext_i32_i64") {
+            $this->registers[$inst->dest] = intval($left)
+            return nil
+        }
+        if ($inst->opcode == "zext_i1_i32") {
+            $this->registers[$inst->dest] = $this->truthValue($left)
+            return nil
+        }
+        if ($inst->opcode == "boolval") {
+            $this->registers[$inst->dest] = $this->truthValue($left)
+            return nil
+        }
+        if ($inst->opcode == "box_bool_i32") {
+            $this->registers[$inst->dest] = $this->truthValue($left)
             return nil
         }
         if ($inst->opcode == "add") {
-            var $op1 = $this->resolveOperand($inst->op1)
-            var $op2 = $this->resolveOperand($inst->op2)
-            var $res = intval($op1) + intval($op2)
-            $this->registers[$inst->dest] = $res
+            $this->registers[$inst->dest] = intval($left) + intval($right)
             return nil
         }
         if ($inst->opcode == "sub") {
-            var $op1 = $this->resolveOperand($inst->op1)
-            var $op2 = $this->resolveOperand($inst->op2)
-            var $res = intval($op1) - intval($op2)
-            $this->registers[$inst->dest] = $res
+            $this->registers[$inst->dest] = intval($left) - intval($right)
             return nil
         }
         if ($inst->opcode == "mul") {
-            var $op1 = $this->resolveOperand($inst->op1)
-            var $op2 = $this->resolveOperand($inst->op2)
-            var $res = intval($op1) * intval($op2)
-            $this->registers[$inst->dest] = $res
+            $this->registers[$inst->dest] = intval($left) * intval($right)
             return nil
         }
-        if ($inst->opcode == "div") {
-            var $op1 = $this->resolveOperand($inst->op1)
-            var $op2 = $this->resolveOperand($inst->op2)
-            var $res = intval($op1) / intval($op2)
-            $this->registers[$inst->dest] = $res
+        if ($inst->opcode == "sdiv") {
+            if (intval($right) == 0) {
+                $this->error = "WIR division by zero"
+                return nil
+            }
+            $this->registers[$inst->dest] = intval(intval($left) / intval($right))
+            return nil
+        }
+        if ($inst->opcode == "srem") {
+            if (intval($right) == 0) {
+                $this->error = "WIR remainder by zero"
+                return nil
+            }
+            $this->registers[$inst->dest] = intval($left) % intval($right)
+            return nil
+        }
+        if ($inst->opcode == "and") {
+            var $andResult = 0
+            if ($this->truthValue($left) == 1 && $this->truthValue($right) == 1) { $andResult = 1 }
+            $this->registers[$inst->dest] = $andResult
+            return nil
+        }
+        if ($inst->opcode == "or") {
+            var $orResult = 0
+            if ($this->truthValue($left) == 1 || $this->truthValue($right) == 1) { $orResult = 1 }
+            $this->registers[$inst->dest] = $orResult
             return nil
         }
         if ($inst->opcode == "cmp") {
-            var $op1 = $this->resolveOperand($inst->op1)
-            var $op2 = $this->resolveOperand($inst->op2)
-            var $res = false
-            if ($inst->type == "eq") { $res = ($op1 == $op2) }
-            else if ($inst->type == "ne") { $res = ($op1 != $op2) }
-            else if ($inst->type == "sgt") { $res = (intval($op1) > intval($op2)) }
-            else if ($inst->type == "slt") { $res = (intval($op1) < intval($op2)) }
-            else if ($inst->type == "sge") { $res = (intval($op1) >= intval($op2)) }
-            else if ($inst->type == "sle") { $res = (intval($op1) <= intval($op2)) }
-            
-            $this->registers[$inst->dest] = $res
+            var $result = false
+            if ($inst->type == "eq") { $result = ($left == $right) }
+            else if ($inst->type == "ne") { $result = ($left != $right) }
+            else if ($inst->type == "sgt") { $result = (intval($left) > intval($right)) }
+            else if ($inst->type == "slt") { $result = (intval($left) < intval($right)) }
+            else if ($inst->type == "sge") { $result = (intval($left) >= intval($right)) }
+            else if ($inst->type == "sle") { $result = (intval($left) <= intval($right)) }
+            else {
+                $this->error = "WIR interpreter does not support comparison '" .. $inst->type .. "'"
+                return nil
+            }
+            if ($result) { $this->registers[$inst->dest] = 1 }
+            else { $this->registers[$inst->dest] = 0 }
             return nil
         }
-        if ($inst->opcode == "ret") {
-            return $this->resolveOperand($inst->op1)
+        if ($inst->opcode == "call") {
+            var $callResult = $this->executeCall($inst)
+            if ($inst->dest != "") { $this->registers[$inst->dest] = $callResult }
+            return nil
         }
+        $this->error = "WIR interpreter does not support opcode '" .. $inst->opcode .. "'"
         return nil
     }
 }

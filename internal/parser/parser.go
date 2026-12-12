@@ -36,6 +36,8 @@ func (p *Parser) Parse() (*Program, []*lexer.WolfError) {
 		}
 	}
 
+	program.Namespace = p.namespace
+
 	return program, p.errors
 }
 
@@ -121,6 +123,9 @@ func (p *Parser) parseStatement() Statement {
 
 	case lexer.TOKEN_AT_TRACE:
 		return p.parseTraceBlockStmt()
+
+	case lexer.TOKEN_AT_CRON:
+		return p.parseCronBlockStmt()
 
 	case lexer.TOKEN_PARALLEL:
 		return p.parseParallelStmt()
@@ -853,24 +858,32 @@ func (p *Parser) parseMLBlockStmt() *MLBlockStmt {
 		ml.IsAsync = true
 	}
 
-	// Parse optional (in: [...], out: [...])
-	if p.check(lexer.TOKEN_LPAREN) {
+	// Parse optional input/output variable lists. Accept both the documented
+	// `@ml in: [...] out: [...] {}` form and a parenthesized form. `in` is a
+	// language keyword, so it is TOKEN_IN rather than TOKEN_IDENT.
+	parenthesizedOptions := p.check(lexer.TOKEN_LPAREN)
+	if parenthesizedOptions {
 		p.advance()
-		for !p.check(lexer.TOKEN_RPAREN) && !p.isAtEnd() {
-			if p.check(lexer.TOKEN_IDENT) {
-				label := p.advance().Literal
-				p.expect(lexer.TOKEN_COLON, "expected ':' after in/out label")
-				vars := p.parseBracketedVarList()
-				if label == "in" {
-					ml.InVars = vars
-				} else if label == "out" {
-					ml.OutVars = vars
-				}
-			}
-			if p.check(lexer.TOKEN_COMMA) {
-				p.advance()
-			}
+	}
+	for p.check(lexer.TOKEN_IN) || (p.check(lexer.TOKEN_IDENT) && p.peek().Literal == "out") {
+		label := "in"
+		if p.check(lexer.TOKEN_IN) {
+			p.advance()
+		} else {
+			label = p.advance().Literal
 		}
+		p.expect(lexer.TOKEN_COLON, "expected ':' after in/out label")
+		vars := p.parseBracketedVarList()
+		if label == "in" {
+			ml.InVars = vars
+		} else {
+			ml.OutVars = vars
+		}
+		if p.check(lexer.TOKEN_COMMA) {
+			p.advance()
+		}
+	}
+	if parenthesizedOptions {
 		p.expect(lexer.TOKEN_RPAREN, "expected ')' after @ml options")
 	}
 
@@ -994,6 +1007,37 @@ func (p *Parser) parseSpawnStmt() *SpawnStmt {
 		Call: call,
 		Pos_: pos,
 	}
+}
+
+// ---- @cron block ----
+
+func (p *Parser) parseCronBlockStmt() *CronBlockStmt {
+	pos := p.currentPos()
+	p.advance() // consume @cron
+
+	cron := &CronBlockStmt{Pos_: pos}
+
+	if p.check(lexer.TOKEN_LPAREN) {
+		p.advance()
+		if p.check(lexer.TOKEN_STRING) {
+			cron.Schedule = p.advance().Literal
+		} else {
+			p.addError("expected string for cron schedule")
+		}
+		p.expect(lexer.TOKEN_RPAREN, "expected ')' after cron schedule")
+	} else if p.check(lexer.TOKEN_STRING) {
+		cron.Schedule = p.advance().Literal
+	} else {
+		p.addError("expected cron expression string after @cron")
+	}
+
+	if p.check(lexer.TOKEN_LBRACE) {
+		cron.Body = p.parseBlock()
+	} else {
+		p.addError("expected '{' for @cron block body")
+	}
+
+	return cron
 }
 
 // ---- @trace block ----
@@ -1463,6 +1507,9 @@ func (p *Parser) parsePrimary() Expression {
 		tok := p.advance()
 		return &StringLiteral{Value: tok.Literal, Pos_: pos}
 
+	case lexer.TOKEN_AT_SAFE:
+		return p.parseSafeBlockExpr()
+
 	case lexer.TOKEN_STRING_INTERP_START:
 		return p.parseInterpolatedString()
 
@@ -1803,4 +1850,28 @@ func (p *Parser) addError(msg string) {
 		Message: msg,
 		Phase:   "parser",
 	})
+}
+
+func (p *Parser) parseSafeBlockExpr() *SafeBlockExpr {
+	pos := p.currentPos()
+	p.advance() // consume @safe
+
+	var expr Expression
+
+	if p.check(lexer.TOKEN_LBRACE) {
+		closure := &ClosureExpr{Pos_: pos}
+		closure.Body = p.parseBlock()
+
+		// Immediately invoke it
+		expr = &CallExpr{
+			Pos_:   pos,
+			Callee: closure,
+			Args:   []Expression{},
+		}
+	} else {
+		p.expect(lexer.TOKEN_LBRACE, "expected '{' after @safe")
+		expr = &NilLiteral{Pos_: pos}
+	}
+
+	return &SafeBlockExpr{Pos_: pos, Expr: expr}
 }

@@ -683,6 +683,18 @@ func (l *Lexer) scanAtKeyword() {
 			Literal: "@trace",
 			Pos:     Position{File: l.file, Line: l.startLine, Col: l.startCol, Offset: l.start},
 		})
+	} else if word == "safe" {
+		l.tokens = append(l.tokens, Token{
+			Type:    TOKEN_AT_SAFE,
+			Literal: "@safe",
+			Pos:     Position{File: l.file, Line: l.startLine, Col: l.startCol, Offset: l.start},
+		})
+	} else if word == "cron" {
+		l.tokens = append(l.tokens, Token{
+			Type:    TOKEN_AT_CRON,
+			Literal: "@cron",
+			Pos:     Position{File: l.file, Line: l.startLine, Col: l.startCol, Offset: l.start},
+		})
 	} else {
 		// Unknown @ keyword — emit as AT + IDENT
 		l.tokens = append(l.tokens, Token{

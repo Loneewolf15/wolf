@@ -1,0 +1,5 @@
+start pubsub
+publishing...
+received event!
+data: hello world
+received=hello world
