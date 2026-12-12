@@ -469,7 +469,7 @@ release bundles, and still need LLVM, a native linker, and system libraries.
 **Pass:** B and C are byte-identical on both hosts, and C still builds and runs
 the Go-blocked fixture.
 
-## Following gate: independent seed and release workflow
+## Completed gate: independent seed rebuild
 
 The user-facing compiler rebuild is now Go-free once a seed bundle exists. The
 remaining Go dependency is how the first seed A is created and verified.
@@ -479,14 +479,12 @@ remaining Go dependency is how the first seed A is created and verified.
 2. Use a previously verified Wolf seed to produce the next seed candidate on
    each host, then compare its behavior and generated compiler hashes with the
    Go-recovery seed.
-3. Add a release workflow that can publish those verified artifacts while
-   clearly listing LLVM, linker, and system-library prerequisites.
-4. Keep the Go recovery build as fallback until the Wolf-produced seed can
-   reproduce the release candidate consistently on both hosts.
+3. Keep the Go recovery build as a documented fallback for initializing a
+   compiler seed chain from scratch.
 
-**Pass:** the normal release candidate is produced and checked from a prior
-Wolf seed on Linux and Windows; the Go recovery path remains available only as
-a documented fallback.
+**Pass:** a later `main` build starts from the prior Wolf-produced seed and
+passes the Go-blocked rebuild on Linux and Windows. This gate is now closed;
+packaging and publishing a user-facing release remains a separate task.
 
 ### Seed workflow implementation plan
 
@@ -532,7 +530,7 @@ match the current CI reference hash, builds and runs a fixture, then packages
 C with the current runtime manifest as the next Wolf seed. The output bundle
 and provenance are uploaded and attested for the next successful main run.
 
-The first main-branch run completed successfully:
+The first main-branch run initialized the seed chain successfully:
 [Wolf Seed Rebuild run 48939877122](https://github.com/Loneewolf15/wolf/actions/runs/48939877122).
 It initialized the chain from the attested Go-recovery bundles, then blocked
 Go while rebuilding B and C with Wolf on both platforms. On each platform,
@@ -540,11 +538,21 @@ B and C were byte-identical, B matched that platform's current CI compiler,
 and the compiled `wolf-seed-ok` fixture ran successfully. Both candidate
 bundles and provenance files were attested for the next run.
 
-This is a successful Go-blocked compiler rebuild, but its starting compiler
-was still produced by the Go recovery path. The independent-seed gate remains
-open until a later successful `main` run consumes one of these Wolf-produced
-bundles as its starting seed and again passes the same checks on Linux and
-Windows. Do not label chain initialization as full Go independence.
+The follow-on main build and seed run passed:
+[Wolf CI run 49019505414](https://github.com/Loneewolf15/wolf/actions/runs/49019505414)
+and [Wolf Seed Rebuild run 49021126019](https://github.com/Loneewolf15/wolf/actions/runs/49021126019).
+Both platform provenance files identify run 48939877122 as the Wolf seed,
+report `B = C`, match B to that revision's CI compiler, and report a passing
+Go-blocked fixture. The chain status is `independently rebuilt from prior
+Wolf seed` on Linux and Windows.
+
+This closes the independent-seed rebuild gate: with a verified Wolf seed
+installed, CI can rebuild the compiler on both platforms without invoking Go.
+Go remains in the repository's recovery path for initializing a fresh seed
+chain. This milestone does not remove Go from the repository, implement all
+runtime/compiler services in Wolf, or remove LLVM, native linker, and system
+library prerequisites. A packaged release with installation, upgrade,
+recovery, and end-user verification is still a separate gate.
 
 ## Execution order and stop rules
 
