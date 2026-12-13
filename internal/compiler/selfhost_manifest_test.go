@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -58,8 +60,9 @@ func TestWriteSelfHostToolchainManifestIncludesOptionalRuntimeVariants(t *testin
 			t.Errorf("%s = %q, want %q", field, got, want)
 		}
 	}
-	if !reflect.DeepEqual(manifest.LinkArgs, linkArgs) {
-		t.Errorf("link_args = %#v, want %#v", manifest.LinkArgs, linkArgs)
+	wantLinkArgs := []string{"-o", "<output>", "<object>", "<runtime>", "-g"}
+	if !reflect.DeepEqual(manifest.LinkArgs, wantLinkArgs) {
+		t.Errorf("link_args = %#v, want portable template %#v", manifest.LinkArgs, wantLinkArgs)
 	}
 	if want := filepath.Base(linkerPath); manifest.Linker != want {
 		t.Errorf("linker = %q, want portable executable name %q", manifest.Linker, want)
@@ -69,6 +72,37 @@ func TestWriteSelfHostToolchainManifestIncludesOptionalRuntimeVariants(t *testin
 	}
 	if want := []string{"-g"}; !reflect.DeepEqual(manifest.LinkSuffix, want) {
 		t.Errorf("link_suffix = %#v, want %#v", manifest.LinkSuffix, want)
+	}
+}
+
+func TestPortableSelfHostLinkFlagsRemoveRunnerSearchPaths(t *testing.T) {
+	root := t.TempDir()
+	linker := filepath.Join(root, "bin", "clang")
+	searchPath := filepath.Join(root, "lib")
+	if runtime.GOOS == "windows" {
+		linker = filepath.Join(root, "ucrt64", "bin", "gcc.exe")
+		searchPath = filepath.Join(root, "ucrt64", "bin", "..", "lib")
+	} else {
+		searchPath = "/usr/lib/x86_64-linux-gnu"
+	}
+	args := []string{"-L" + searchPath, "-lsodium", "-Wl,-rpath," + searchPath, "-pthread"}
+	got, err := portableSelfHostLinkFlags(args, linker)
+	if err != nil {
+		t.Fatalf("normalize default search paths: %v", err)
+	}
+	want := []string{"-lsodium", "-pthread"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("portable flags = %#v, want %#v", got, want)
+	}
+
+	customPath := filepath.Join(root, "custom-libraries")
+	_, err = portableSelfHostLinkFlags([]string{"-L" + customPath}, linker)
+	if err == nil || !strings.Contains(err.Error(), "non-portable library search path") {
+		t.Fatalf("custom absolute search path error = %v, want a clear portability error", err)
+	}
+	_, err = portableSelfHostLinkFlags([]string{customPath}, linker)
+	if err == nil || !strings.Contains(err.Error(), "absolute linker argument") {
+		t.Fatalf("absolute linker input error = %v, want a clear portability error", err)
 	}
 }
 

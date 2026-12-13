@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import pathlib
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from promote_wolf_seed_release import PLATFORMS
-from smoke_wolf_seed_bundle import run_smoke_command, verify_release_checksums, smoke_bundle
+from smoke_wolf_seed_bundle import run_smoke_command, verify_portable_manifest, verify_release_checksums, smoke_bundle
 
 
 SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -49,6 +50,31 @@ class SmokeWolfSeedBundleTests(unittest.TestCase):
         (self.release / PLATFORMS["linux"][0]).write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             verify_release_checksums(self.release)
+
+    def test_accepts_portable_manifest_linker_and_relative_runtime_paths(self) -> None:
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({
+            "linker": "gcc.exe",
+            "compiler": "../../bin/wolf.exe",
+            "runtime_object": "wolf_runtime.o",
+            "link_args": ["-o", "<output>", "<object>", "<runtime>", "-lsodium"],
+            "link_prefix": [],
+            "link_suffix": ["-lsodium"],
+        }), encoding="utf-8")
+        verify_portable_manifest(manifest)
+
+    def test_rejects_runner_paths_in_manifest(self) -> None:
+        manifest = self.root / "manifest.json"
+        manifest.write_text(json.dumps({
+            "linker": "gcc.exe",
+            "compiler": "../../bin/wolf.exe",
+            "runtime_object": "wolf_runtime.o",
+            "link_args": ["-L", "D:/a/_temp/msys64/ucrt64/lib"],
+            "link_prefix": [],
+            "link_suffix": [],
+        }), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "absolute search path"):
+            verify_portable_manifest(manifest)
 
     def test_rejects_release_seed_with_wrong_source_or_chain_status(self) -> None:
         with self.assertRaisesRegex(ValueError, "source revision"):

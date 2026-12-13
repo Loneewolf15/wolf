@@ -574,11 +574,26 @@ runner's absolute path, so the installed compiler resolves it through `PATH`.
 The smoke jobs install the documented host dependencies and add the Windows
 UCRT64 runtime DLL directory to `PATH`. The final Wolf-built compiler must
 match the installed seed, then build and run a fixture. The draft is created
-only after both host jobs pass. This gate is complete only after an eligible
-independent seed run exercises this workflow successfully and the resulting
-draft is reviewed. This improves linker-path portability; it does not bundle
-LLVM, the linker, or third-party system libraries, and it does not retire Go
-from recovery or remove the C runtime.
+only after both host jobs pass.
+
+Reviewing the exact bundles from PR CI run
+[49067024653](https://github.com/Loneewolf15/wolf/actions/runs/49067024653)
+found another relocation leak: the Windows manifest still contained absolute
+MSYS2 `-L` library paths under the runner's temporary directory. CI's earlier
+archive smoke passed because it ran on the same runner installation, so it did
+not prove that this path was portable. The manifest writer now removes
+standard linker-installation and system-library search/rpath entries, stores
+only placeholder paths for per-build output/object/runtime values, and fails
+with a clear error if a custom absolute library path cannot be made portable.
+The release smoke also rejects absolute build-machine paths in the extracted
+manifest. Local Go and Python regression tests pass for this fix; the updated
+Windows/Linux hosted run and the manual main-branch release workflow have not
+yet verified it.
+
+This gate is complete only after an eligible independent seed run exercises
+the workflow successfully and the resulting draft is reviewed. The workflow
+does not bundle LLVM, the linker, or third-party system libraries, and it does
+not retire Go from recovery or remove the C runtime.
 
 ## Execution order and stop rules
 

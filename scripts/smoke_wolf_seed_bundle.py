@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import pathlib
 import re
 import sys
+from pathlib import PurePosixPath, PureWindowsPath
 
 from promote_wolf_seed_release import PLATFORMS, read_provenance, sha256
 from verify_wolf_seed import extract_bundle, run
@@ -42,6 +44,35 @@ def verify_release_checksums(release_dir: pathlib.Path) -> None:
         archive = release_dir / name
         if not archive.is_file() or sha256(archive) != expected_hash:
             raise ValueError(f"release checksum mismatch: {name}")
+
+
+def verify_portable_manifest(manifest_path: pathlib.Path) -> None:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    linker = manifest.get("linker", "")
+    if not linker or PurePosixPath(linker).name != linker or PureWindowsPath(linker).name != linker:
+        raise ValueError("seed manifest linker must be a PATH-resolved executable name")
+    for field in ("compiler", "runtime_object", "runtime_api_object", "runtime_cgi_object"):
+        value = manifest.get(field)
+        if value and (PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute()):
+            raise ValueError(f"seed manifest {field} contains an absolute build-machine path")
+    args = []
+    for field in ("link_args", "link_prefix", "link_suffix"):
+        values = manifest.get(field, [])
+        if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
+            raise ValueError(f"seed manifest {field} must be a string array")
+        args.extend(values)
+    for index, arg in enumerate(args):
+        path = None
+        if arg == "-L" and index + 1 < len(args):
+            path = args[index + 1]
+        elif arg.startswith("-L") and len(arg) > 2:
+            path = arg[2:]
+        elif arg.startswith("-Wl,-rpath,"):
+            path = arg.removeprefix("-Wl,-rpath,")
+        if path and (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()):
+            raise ValueError(f"seed manifest linker arguments contain absolute search path: {path}")
+        if PurePosixPath(arg).is_absolute() or PureWindowsPath(arg).is_absolute():
+            raise ValueError(f"seed manifest linker arguments contain an absolute build-machine path: {arg}")
 
 
 def smoke_bundle(release_dir: pathlib.Path, platform: str, source_sha: str, workdir: pathlib.Path) -> str:
@@ -79,6 +110,7 @@ def smoke_bundle(release_dir: pathlib.Path, platform: str, source_sha: str, work
     workdir.mkdir(parents=True, exist_ok=True)
     prefix = extract_bundle(archive, workdir / "prefix")
     manifest = prefix / "lib" / "wolf" / "selfhost-toolchain.json"
+    verify_portable_manifest(manifest)
     compiler_a = prefix / "bin" / compiler_name
     if not compiler_a.is_file() or sha256(compiler_a) != compiler_hash:
         raise ValueError("released bundle does not contain the attested Wolf-built seed compiler")
