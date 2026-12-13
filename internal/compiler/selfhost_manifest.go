@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // selfHostToolchainManifest records the native runtime and link command
@@ -54,7 +55,7 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		return fmt.Errorf("resolve self-host output directory: %w", err)
 	}
 
-	linkPrefix, linkSuffix, err := selfHostLinkSegments(runtimeObject, linkArgs)
+	linkPrefix, linkSuffix, err := selfHostLinkSegments(runtimeObject, linker, linkArgs)
 	if err != nil {
 		return err
 	}
@@ -66,10 +67,16 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		RuntimeObject: runtimeObject,
 		RuntimeAPI:    runtimeAPI,
 		RuntimeCGI:    runtimeCGI,
-		Linker:        linker,
-		LinkArgs:      append([]string(nil), linkArgs...),
-		LinkPrefix:    linkPrefix,
-		LinkSuffix:    linkSuffix,
+		// The bootstrap runner's absolute compiler path is not portable to a
+		// developer machine. The native build driver launches through PATH, so
+		// keep only the executable name in installed/released manifests.
+		Linker: filepath.Base(linker),
+		// Keep a portable placeholder template for diagnostics and tooling. The
+		// concrete output/object/runtime paths belong to each invocation, and
+		// machine-local default library search paths are resolved by the linker.
+		LinkArgs:   append(append(append([]string{}, linkPrefix...), "-o", "<output>", "<object>", "<runtime>"), linkSuffix...),
+		LinkPrefix: linkPrefix,
+		LinkSuffix: linkSuffix,
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -92,7 +99,7 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 // selfHostLinkSegments stores the stable linker flags around the three paths
 // that must vary for each Wolf build. The Wolf-native driver can then assemble
 // a fresh argument array without comparing or mutating dynamic string entries.
-func selfHostLinkSegments(runtimeObject string, linkArgs []string) ([]string, []string, error) {
+func selfHostLinkSegments(runtimeObject, linker string, linkArgs []string) ([]string, []string, error) {
 	outputFlagIndex, objectIndex, runtimeIndex := -1, -1, -1
 	for i, arg := range linkArgs {
 		if arg == "-o" && i+1 < len(linkArgs) {
@@ -108,5 +115,79 @@ func selfHostLinkSegments(runtimeObject string, linkArgs []string) ([]string, []
 	if outputFlagIndex < 0 || objectIndex != outputFlagIndex+2 || runtimeIndex != objectIndex+1 {
 		return nil, nil, fmt.Errorf("self-host linker arguments must contain contiguous -o, output, main.o, and runtime object entries")
 	}
-	return append([]string{}, linkArgs[:outputFlagIndex]...), append([]string{}, linkArgs[runtimeIndex+1:]...), nil
+	prefix, err := portableSelfHostLinkFlags(linkArgs[:outputFlagIndex], linker)
+	if err != nil {
+		return nil, nil, err
+	}
+	suffix, err := portableSelfHostLinkFlags(linkArgs[runtimeIndex+1:], linker)
+	if err != nil {
+		return nil, nil, err
+	}
+	return prefix, suffix, nil
+}
+
+// portableSelfHostLinkFlags removes absolute search/rpath entries that are
+// supplied by the platform's standard linker installation. Persisting these
+// paths would bind an installed Wolf compiler to the CI runner's filesystem.
+func portableSelfHostLinkFlags(args []string, linker string) ([]string, error) {
+	result := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "-L" && i+1 < len(args) {
+			path := args[i+1]
+			if isDefaultSelfHostLibraryPath(path, linker) {
+				i++
+				continue
+			}
+			if filepath.IsAbs(path) {
+				return nil, fmt.Errorf("self-host manifest cannot preserve non-portable library search path %q; install the dependency in the toolchain's default library directories", path)
+			}
+			result = append(result, arg, path)
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-L") && len(arg) > 2 {
+			path := arg[2:]
+			if isDefaultSelfHostLibraryPath(path, linker) {
+				continue
+			}
+			if filepath.IsAbs(path) {
+				return nil, fmt.Errorf("self-host manifest cannot preserve non-portable library search path %q; install the dependency in the toolchain's default library directories", path)
+			}
+		}
+		if strings.HasPrefix(arg, "-Wl,-rpath,") {
+			path := strings.TrimPrefix(arg, "-Wl,-rpath,")
+			if isDefaultSelfHostLibraryPath(path, linker) {
+				continue
+			}
+			if filepath.IsAbs(path) {
+				return nil, fmt.Errorf("self-host manifest cannot preserve non-portable runtime search path %q; install the dependency in the toolchain's default library directories", path)
+			}
+		}
+		if filepath.IsAbs(arg) {
+			return nil, fmt.Errorf("self-host manifest cannot preserve absolute linker argument %q", arg)
+		}
+		result = append(result, arg)
+	}
+	return result, nil
+}
+
+func isDefaultSelfHostLibraryPath(path, linker string) bool {
+	clean := filepath.Clean(path)
+	if !filepath.IsAbs(clean) {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		// MinGW's GCC knows its own UCRT64 library directory. The path emitted
+		// by the bootstrap may contain the ephemeral MSYS2 install location.
+		root := filepath.Dir(filepath.Dir(linker))
+		rel, err := filepath.Rel(root, clean)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	for _, prefix := range []string{"/lib", "/usr/lib", "/usr/local/lib"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }

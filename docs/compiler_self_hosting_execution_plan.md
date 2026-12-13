@@ -554,6 +554,50 @@ runtime/compiler services in Wolf, or remove LLVM, native linker, and system
 library prerequisites. A packaged release with installation, upgrade,
 recovery, and end-user verification is still a separate gate.
 
+## Next gate: promote verified Wolf seeds as a draft release
+
+The seed workflow currently produces short-lived CI artifacts. A manual
+`Draft Wolf Compiler Seed Release` workflow now stages those artifacts for
+review as a GitHub draft release. It accepts only a successful main-branch
+Wolf Seed Rebuild run, verifies both platform attestations, and checks that
+both provenance files identify the selected source revision, an independent
+prior-Wolf seed, matching B/C hashes, passing Go-blocked fixtures, and archive
+hashes that match the recorded values. It includes a checksum file and states
+the remaining LLVM, linker, and system-library prerequisites.
+
+The workflow creates a **draft** only. A human must review and publish it.
+Before creating the draft, the workflow now downloads the exact candidate
+assets into clean Linux and Windows jobs, rechecks their attestations and
+checksums, and uses each extracted seed to rebuild A-to-B-to-C with Go blocked.
+The manifest records the linker executable name rather than the bootstrap
+runner's absolute path, so the installed compiler resolves it through `PATH`.
+The smoke jobs install the documented host dependencies and add the Windows
+UCRT64 runtime DLL directory to `PATH`. The final Wolf-built compiler must
+match the installed seed, then build and run a fixture. The draft is created
+only after both host jobs pass.
+
+Reviewing the exact bundles from PR CI run
+[49067024653](https://github.com/Loneewolf15/wolf/actions/runs/49067024653)
+found another relocation leak: the Windows manifest still contained absolute
+MSYS2 `-L` library paths under the runner's temporary directory. CI's earlier
+archive smoke passed because it ran on the same runner installation, so it did
+not prove that this path was portable. The manifest writer now removes
+standard linker-installation and system-library search/rpath entries, stores
+only placeholder paths for per-build output/object/runtime values, and fails
+with a clear error if a custom absolute library path cannot be made portable.
+The release smoke also rejects absolute build-machine paths in the extracted
+manifest. The first Linux run caught a consumer that still required a literal
+`main.o`; `wolf-native` now expands the explicit placeholders and resolves
+relative compiler/runtime paths from the manifest directory, while retaining
+compatibility with older manifests. Focused Go tests and the Python regression
+suite pass locally. The updated Windows/Linux hosted run and the manual
+main-branch release workflow have not yet verified the complete package.
+
+This gate is complete only after an eligible independent seed run exercises
+the workflow successfully and the resulting draft is reviewed. The workflow
+does not bundle LLVM, the linker, or third-party system libraries, and it does
+not retire Go from recovery or remove the C runtime.
+
 ## Execution order and stop rules
 
 Work strictly in gate order. Gate 0 is first because the current worktree is

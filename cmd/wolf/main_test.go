@@ -1631,7 +1631,7 @@ func TestSelfHostCompiler(t *testing.T) {
 		}
 		foundInstalledRuntime := false
 		for _, arg := range installedPaths.LinkArgs {
-			if arg == "wolf_runtime.o" {
+			if arg == "<runtime>" || arg == "wolf_runtime.o" {
 				foundInstalledRuntime = true
 			}
 			if arg == runtimeObject {

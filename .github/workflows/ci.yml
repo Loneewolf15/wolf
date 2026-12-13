@@ -36,7 +36,7 @@ jobs:
           python-version: "3.12"
 
       - name: Test compiler seed verification helpers
-        run: python -m unittest discover -s scripts -p test_verify_wolf_seed.py -v
+        run: python -m unittest discover -s scripts -p 'test_*.py' -v
 
       - name: Install system dependencies
         run: |
