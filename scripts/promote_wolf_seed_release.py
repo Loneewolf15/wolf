@@ -12,7 +12,7 @@ import sys
 
 
 PLATFORMS = {
-    "linux": ("wolf-seed-linux-x64.tar.gz", "ubuntu-24.04"),
+    "linux": ("wolf-seed-linux-x64.tar.gz", "ubuntu-22.04"),
     "windows": ("wolf-seed-windows-x64.zip", "windows-2025"),
 }
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -93,6 +93,7 @@ def prepare_release(artifacts: pathlib.Path, output: pathlib.Path, run_id: str, 
             f"- Source revision: `{source_sha}`",
             "- Both platform bundles were independently rebuilt from a prior Wolf seed.",
             "- The Go-blocked compiler fixture passed on Linux and Windows.",
+            "- The Linux compiler bundle was built and smoke-tested on Ubuntu 22.04 (glibc 2.35 baseline).",
             "- Verify package hashes with `SHA256SUMS` and verify attestations before installation.",
             "- Go is not required to rebuild the compiler once a seed bundle is installed.",
             "- LLVM assembler/optimizer/code generator, a native linker, and listed system libraries remain required to build applications.",

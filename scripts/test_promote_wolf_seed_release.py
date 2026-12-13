@@ -45,6 +45,7 @@ class PromoteWolfSeedReleaseTests(unittest.TestCase):
         notes = (self.output / "RELEASE-NOTES.md").read_text(encoding="utf-8")
         self.assertIn("Source revision", notes)
         self.assertIn("LLVM", notes)
+        self.assertIn("Ubuntu 22.04", notes)
 
     def test_rejects_initial_seed_chain(self) -> None:
         path = self.artifacts / "linux" / "wolf-seed-provenance.txt"

@@ -84,7 +84,7 @@ jobs:
         run: |
           mkdir -p artifacts/linux artifacts/windows
           gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
-            --name wolf-seed-ubuntu-24.04 --dir artifacts/linux
+            --name wolf-seed-ubuntu-22.04 --dir artifacts/linux
           gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
             --name wolf-seed-windows-2025 --dir artifacts/windows
 
@@ -124,7 +124,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             platform: linux
             archive: wolf-seed-linux-x64.tar.gz
             provenance: wolf-seed-linux-provenance.txt
