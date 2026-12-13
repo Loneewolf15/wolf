@@ -586,9 +586,12 @@ standard linker-installation and system-library search/rpath entries, stores
 only placeholder paths for per-build output/object/runtime values, and fails
 with a clear error if a custom absolute library path cannot be made portable.
 The release smoke also rejects absolute build-machine paths in the extracted
-manifest. Local Go and Python regression tests pass for this fix; the updated
-Windows/Linux hosted run and the manual main-branch release workflow have not
-yet verified it.
+manifest. The first Linux run caught a consumer that still required a literal
+`main.o`; `wolf-native` now expands the explicit placeholders and resolves
+relative compiler/runtime paths from the manifest directory, while retaining
+compatibility with older manifests. Focused Go tests and the Python regression
+suite pass locally. The updated Windows/Linux hosted run and the manual
+main-branch release workflow have not yet verified the complete package.
 
 This gate is complete only after an eligible independent seed run exercises
 the workflow successfully and the resulting draft is reviewed. The workflow

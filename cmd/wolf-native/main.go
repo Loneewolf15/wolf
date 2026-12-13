@@ -146,7 +146,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err := runTool(ctx, stderr, "llc", "-filetype=obj", "-relocation-model=pic", "-o", objectPath, bitcodePath); err != nil {
 		return fmt.Errorf("LLVM native code generation failed: %w", err)
 	}
-	linkerArgs, err := applicationLinkArgs(manifest, objectPath, tmpOutput)
+	linkerArgs, err := applicationLinkArgs(manifest, objectPath, manifest.RuntimeObject, tmpOutput)
 	if err != nil {
 		return err
 	}
@@ -185,13 +185,26 @@ func readManifest(path string) (toolchainManifest, error) {
 	if manifest.Version != 1 || manifest.Linker == "" || manifest.RuntimeObject == "" || len(manifest.LinkArgs) == 0 {
 		return manifest, fmt.Errorf("bootstrap manifest %s is incomplete or unsupported", path)
 	}
+	manifestDir, err := filepath.Abs(filepath.Dir(path))
+	if err != nil {
+		return manifest, fmt.Errorf("resolve bootstrap manifest directory: %w", err)
+	}
+	resolve := func(value string) string {
+		if value == "" || filepath.IsAbs(value) {
+			return value
+		}
+		return filepath.Join(manifestDir, value)
+	}
+	manifest.Compiler = resolve(manifest.Compiler)
+	manifest.RuntimeObject = resolve(manifest.RuntimeObject)
 	return manifest, nil
 }
 
-func applicationLinkArgs(manifest toolchainManifest, objectPath, outputPath string) ([]string, error) {
+func applicationLinkArgs(manifest toolchainManifest, objectPath, runtimePath, outputPath string) ([]string, error) {
 	args := append([]string(nil), manifest.LinkArgs...)
 	outputReplaced := false
 	objectReplaced := false
+	runtimeReplaced := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-o" && i+1 < len(args) {
 			args[i+1] = outputPath
@@ -199,13 +212,23 @@ func applicationLinkArgs(manifest toolchainManifest, objectPath, outputPath stri
 			i++
 			continue
 		}
-		if filepath.Base(args[i]) == "main.o" {
+		if args[i] == "<output>" {
+			args[i] = outputPath
+			outputReplaced = true
+			continue
+		}
+		if args[i] == "<object>" || filepath.Base(args[i]) == "main.o" {
 			args[i] = objectPath
 			objectReplaced = true
+			continue
+		}
+		if args[i] == "<runtime>" || filepath.Base(args[i]) == filepath.Base(manifest.RuntimeObject) {
+			args[i] = runtimePath
+			runtimeReplaced = true
 		}
 	}
-	if !outputReplaced || !objectReplaced {
-		return nil, errors.New("bootstrap link manifest lacks replaceable -o and main.o arguments")
+	if !outputReplaced || !objectReplaced || !runtimeReplaced {
+		return nil, errors.New("bootstrap link manifest lacks replaceable output, main.o, or runtime arguments")
 	}
 	return args, nil
 }
