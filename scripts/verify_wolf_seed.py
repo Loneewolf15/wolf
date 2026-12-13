@@ -35,6 +35,11 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def is_glibc_compatibility_error(error: RuntimeError) -> bool:
+    message = str(error)
+    return "GLIBC_" in message and "not found" in message.lower()
+
+
 def provenance_value(path: pathlib.Path, field: str) -> str:
     prefix = f"{field}:"
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -108,7 +113,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--upstream-run", type=int, required=True)
     parser.add_argument("--source-sha", required=True)
-    parser.add_argument("--platform", choices=("ubuntu-24.04", "windows-2025"), required=True)
+    parser.add_argument("--platform", choices=("ubuntu-22.04", "windows-2025"), required=True)
     parser.add_argument("--workdir", type=pathlib.Path, required=True)
     args = parser.parse_args()
 
@@ -193,7 +198,22 @@ def main() -> int:
     env["PATH"] = str(guard_dir) + os.pathsep + env.get("PATH", "")
 
     base_args = ["build", "--manifest", str(current_manifest), "--project", str(compiler_project), "--strict", "--no-opt"]
-    run([str(seed_compiler), *base_args, "-o", str(generation_b), str(compiler_source)], env=env)
+    try:
+        run([str(seed_compiler), *base_args, "-o", str(generation_b), str(compiler_source)], env=env)
+    except RuntimeError as error:
+        if windows or not selected_seed or not is_glibc_compatibility_error(error):
+            raise
+        # The historical Linux seed was built on Ubuntu 24.04 and cannot run
+        # on the new Ubuntu 22.04 compatibility baseline. Reinitialize once
+        # from the attested Go-recovery compiler; this run is explicitly
+        # marked as chain initialization and cannot be promoted as independent.
+        seed_archive = current_archive
+        seed_compiler = current_prefix / "bin" / compiler_name
+        seed_origin = (
+            f"Go-recovery seed from Wolf CI run {args.upstream_run} at {args.source_sha} "
+            "(chain initialization: prior seed requires newer glibc)"
+        )
+        run([str(seed_compiler), *base_args, "-o", str(generation_b), str(compiler_source)], env=env)
     run([str(generation_b), *base_args, "-o", str(generation_c), str(compiler_source)], env=env)
     hash_b, hash_c = sha256(generation_b), sha256(generation_c)
     if hash_b != hash_c:

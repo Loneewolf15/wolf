@@ -110,7 +110,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025]
+        os: [ubuntu-22.04, windows-2025]
     steps:
       - uses: actions/checkout@v4
 
@@ -123,8 +123,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+          sudo apt-get install -y clang-15 llvm-15 liburing-dev libcurl4-openssl-dev \
             libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Select LLVM 15 tools on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          llvmBin="$RUNNER_TEMP/llvm-15-bin"
+          mkdir -p "$llvmBin"
+          for tool in llvm-as opt llc clang; do
+            ln -s "$(command -v "$tool-15")" "$llvmBin/$tool"
+          done
+          echo "$llvmBin" >> "$GITHUB_PATH"
+          for tool in llvm-as opt llc; do
+            "$llvmBin/$tool" --version | head -n 1
+          done
 
       - name: Set up Windows compiler dependencies
         if: runner.os == 'Windows'
@@ -238,12 +252,14 @@ jobs:
             "host: ${{ runner.os }} ${{ runner.arch }}"
             "compiler: $($manifest.compiler)"
             "runtime: $($manifest.runtime_object)"
-            "llvm-as: required on PATH"
-            "llc: required on PATH"
+            "LLVM 15+ tools: llvm-as, opt, and llc must be on PATH"
             "linker: $($manifest.linker)"
             'system libraries: see selfhost-toolchain.json link_args'
             'Go: not required after the compiler bundle is built'
           )
+          if ($env:RUNNER_OS -eq 'Linux') {
+            $packageInfo += 'Linux compatibility baseline: Ubuntu 22.04 (glibc 2.35)'
+          }
           $packageInfo | Set-Content (Join-Path $prefix 'PACKAGE-INFO.txt')
           if ($env:RUNNER_OS -eq 'Windows') {
             Compress-Archive -Path (Join-Path $prefix '*') -DestinationPath wolf-toolchain-windows-x64.zip
@@ -361,7 +377,7 @@ jobs:
       - name: Require both platform bundles
         shell: bash
         run: |
-          test -f seed-artifacts/wolf-toolchain-ubuntu-24.04/wolf-toolchain-linux-x64.tar.gz
+          test -f seed-artifacts/wolf-toolchain-ubuntu-22.04/wolf-toolchain-linux-x64.tar.gz
           test -f seed-artifacts/wolf-toolchain-windows-2025/wolf-toolchain-windows-x64.zip
 
       - name: Attest compiler bundle provenance

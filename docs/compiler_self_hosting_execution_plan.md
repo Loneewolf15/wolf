@@ -57,6 +57,17 @@ unlock gate.
   installing `libmysqlclient-dev` attempted to configure MySQL Server 8.4 and
   failed in its package setup. The job is now pinned to Ubuntu 24.04 to keep its
   tested dependency environment stable.
+- The first public Linux seed was built on Ubuntu 24.04 and required
+  `GLIBC_2.38`, so it cannot start on Ubuntu 23.04 (`GLIBC_2.37`). Compiler
+  self-host, seed rebuild, and release smoke jobs now use Ubuntu 22.04 as the
+  Linux artifact baseline and install LLVM 15, which is available for Jammy and
+  supports the opaque-pointer IR Wolf emits. The first rebuild on that baseline may explicitly
+  reinitialize from the attested Go-recovery bundle if its prior seed reports
+  a missing `GLIBC_*` symbol version; provenance records that run as chain
+  initialization, which the release promotion gate rejects. A later run must
+  rebuild independently from the new compatible Wolf seed. The runtime's
+  io_uring accept and completion-ring code also now supports liburing 2.3,
+  falling back to re-armed single-shot accept if multishot accept is unavailable.
 - The current roadmap defines full self-hosting as milestones 0–5 passing in
   CI. Its own status says compiler feature parity and cross-platform gates
   remain open.

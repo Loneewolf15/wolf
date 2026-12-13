@@ -40,8 +40,17 @@ int wolf_uring_submit_accept(WolfURing* r, int server_fd, wolf_uring_cb_t cb, vo
     req->fd = server_fd;
     req->cb = cb;
     req->ctx = ctx;
+    req->is_send_zc = 0;
+    req->is_accept = 1;
+    req->heap_allocated = arena == NULL;
     
-    io_uring_prep_multishot_accept(sqe, server_fd, NULL, NULL, 0);
+    io_uring_prep_accept(sqe, server_fd, NULL, NULL, 0);
+#ifdef IORING_ACCEPT_MULTISHOT
+    /* Use multishot when the installed kernel UAPI exposes it. Older
+     * liburing/kernel headers (including Ubuntu 22.04's 2.3 package) keep
+     * this as a regular accept; the completion path re-arms the request. */
+    sqe->ioprio |= IORING_ACCEPT_MULTISHOT;
+#endif
     io_uring_sqe_set_data(sqe, req);
     
     // io_uring_submit removed; caller must batch via wolf_uring_flush()
@@ -57,6 +66,9 @@ int wolf_uring_submit_recv(WolfURing* r, int client_fd, void* buf, size_t len, w
     req->fd = client_fd;
     req->cb = cb;
     req->ctx = ctx;
+    req->is_send_zc = 0;
+    req->is_accept = 0;
+    req->heap_allocated = 0;
     
     io_uring_prep_recv(sqe, client_fd, buf, len, 0);
     io_uring_sqe_set_data(sqe, req);
@@ -73,6 +85,9 @@ int wolf_uring_submit_send(WolfURing* r, int client_fd, const void* buf, size_t 
     req->fd = client_fd;
     req->cb = cb;
     req->ctx = ctx;
+    req->is_send_zc = 0;
+    req->is_accept = 0;
+    req->heap_allocated = 0;
     
     io_uring_prep_send(sqe, client_fd, buf, len, MSG_WAITALL);
     io_uring_sqe_set_data(sqe, req);
@@ -92,6 +107,8 @@ int wolf_uring_submit_send_zc(WolfURing* r, int client_fd, const void* buf, size
     req->cb         = cb;
     req->ctx        = ctx;
     req->is_send_zc = 1;
+    req->is_accept  = 0;
+    req->heap_allocated = 0;
 
     io_uring_prep_send_zc(sqe, client_fd, buf, len, MSG_WAITALL, 0);
     io_uring_sqe_set_data(sqe, req);
@@ -135,6 +152,9 @@ int wolf_uring_poll_fd(WolfURing* r, int fd, wolf_uring_cb_t cb, void* ctx) {
     req->fd  = fd;
     req->cb  = cb;
     req->ctx = ctx;
+    req->is_send_zc = 0;
+    req->is_accept = 0;
+    req->heap_allocated = 1;
 
     io_uring_prep_poll_add(sqe, fd, POLLIN);
 #ifdef IORING_POLL_ADD_MULTI
@@ -206,7 +226,9 @@ int wolf_uring_poll(WolfURing* r, int timeout_ms) {
     for (int pass = 0; pass < WOLF_URING_DRAIN_PASSES; pass++) {
         unsigned snap_head = io_uring_smp_load_acquire(r->ring.cq.khead);
         unsigned snap_tail = io_uring_smp_load_acquire(r->ring.cq.ktail);
-        unsigned mask      = r->ring.cq.ring_mask;
+        /* `kring_mask` is the shared ABI pointer present in older liburing;
+         * newer versions also cache the value as `ring_mask`. */
+        unsigned mask      = *r->ring.cq.kring_mask;
         int count          = (int)(snap_tail - snap_head);
 
         if (count <= 0) break;
@@ -231,6 +253,18 @@ int wolf_uring_poll(WolfURing* r, int timeout_ms) {
             if (req->cb) {
                 req->cb(req->fd, req->ctx, cqe->res);
             }
+            /* Single-shot accept requests are re-armed by their callback.
+             * Free each malloc-owned request after its terminal CQE; a
+             * multishot accept keeps its request while IORING_CQE_F_MORE is set. */
+#ifdef IORING_CQE_F_MORE
+            if (req->is_accept && req->heap_allocated && !(cqe->flags & IORING_CQE_F_MORE)) {
+                free(req);
+            }
+#else
+            if (req->is_accept && req->heap_allocated) {
+                free(req);
+            }
+#endif
             /* No free(req): arena-owned or malloc'd once (accept multishot) */
         }
 

@@ -9,6 +9,13 @@ import verify_wolf_seed
 
 
 class PriorSeedSelectionTests(unittest.TestCase):
+    def test_recognizes_missing_glibc_symbol_version(self):
+        error = RuntimeError("/bin/wolf: version `GLIBC_2.38' not found")
+        self.assertTrue(verify_wolf_seed.is_glibc_compatibility_error(error))
+
+    def test_does_not_treat_other_runtime_errors_as_glibc_mismatch(self):
+        self.assertFalse(verify_wolf_seed.is_glibc_compatibility_error(RuntimeError("permission denied")))
+
     @patch("verify_wolf_seed.run")
     def test_selects_latest_successful_seed_that_is_ancestor(self, run_mock):
         run_mock.side_effect = [

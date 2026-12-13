@@ -84,7 +84,7 @@ jobs:
         run: |
           mkdir -p artifacts/linux artifacts/windows
           gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
-            --name wolf-seed-ubuntu-24.04 --dir artifacts/linux
+            --name wolf-seed-ubuntu-22.04 --dir artifacts/linux
           gh run download "$SEED_RUN_ID" --repo Loneewolf15/wolf \
             --name wolf-seed-windows-2025 --dir artifacts/windows
 
@@ -124,7 +124,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-22.04
             platform: linux
             archive: wolf-seed-linux-x64.tar.gz
             provenance: wolf-seed-linux-provenance.txt
@@ -145,8 +145,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+          sudo apt-get install -y clang-15 llvm-15 liburing-dev libcurl4-openssl-dev \
             libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Select LLVM 15 tools on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          llvmBin="$RUNNER_TEMP/llvm-15-bin"
+          mkdir -p "$llvmBin"
+          for tool in llvm-as opt llc clang; do
+            ln -s "$(command -v "$tool-15")" "$llvmBin/$tool"
+          done
+          echo "$llvmBin" >> "$GITHUB_PATH"
+          for tool in llvm-as opt llc; do
+            "$llvmBin/$tool" --version | head -n 1
+          done
 
       - name: Install Windows build and runtime dependencies
         if: runner.os == 'Windows'
