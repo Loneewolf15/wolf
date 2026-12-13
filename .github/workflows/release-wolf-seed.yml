@@ -141,6 +141,38 @@ jobs:
         with:
           ref: ${{ needs.prepare-candidate.outputs.source_sha }}
 
+      - name: Install Linux build and runtime dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+            libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Install Windows build and runtime dependencies
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-libsodium
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-libmariadbclient
+            mingw-w64-ucrt-x86_64-pkgconf
+
+      - name: Add Windows toolchain and runtime DLLs to PATH
+        if: runner.os == 'Windows'
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        shell: pwsh
+        run: |
+          $ucrtBin = Join-Path $env:MSYS2_LOCATION 'ucrt64\bin'
+          if (-not (Test-Path $ucrtBin)) { throw "MSYS2 UCRT64 tools directory not found: $ucrtBin" }
+          $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Append
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

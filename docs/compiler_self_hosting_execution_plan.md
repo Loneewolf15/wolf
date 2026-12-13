@@ -569,11 +569,16 @@ The workflow creates a **draft** only. A human must review and publish it.
 Before creating the draft, the workflow now downloads the exact candidate
 assets into clean Linux and Windows jobs, rechecks their attestations and
 checksums, and uses each extracted seed to rebuild A-to-B-to-C with Go blocked.
-The final Wolf-built compiler must match the installed seed, and it must build
-and run a fixture. The draft is created only after both host jobs pass. This
-gate is complete only after an eligible independent seed run exercises this
-workflow successfully and the resulting draft is reviewed. This does not
-retire Go from the recovery toolchain or remove LLVM or the C runtime.
+The manifest records the linker executable name rather than the bootstrap
+runner's absolute path, so the installed compiler resolves it through `PATH`.
+The smoke jobs install the documented host dependencies and add the Windows
+UCRT64 runtime DLL directory to `PATH`. The final Wolf-built compiler must
+match the installed seed, then build and run a fixture. The draft is created
+only after both host jobs pass. This gate is complete only after an eligible
+independent seed run exercises this workflow successfully and the resulting
+draft is reviewed. This improves linker-path portability; it does not bundle
+LLVM, the linker, or third-party system libraries, and it does not retire Go
+from recovery or remove the C runtime.
 
 ## Execution order and stop rules
 

@@ -66,7 +66,10 @@ func writeSelfHostToolchainManifest(outDir, compilerPath, runtimeObject, runtime
 		RuntimeObject: runtimeObject,
 		RuntimeAPI:    runtimeAPI,
 		RuntimeCGI:    runtimeCGI,
-		Linker:        linker,
+		// The bootstrap runner's absolute compiler path is not portable to a
+		// developer machine. The native build driver launches through PATH, so
+		// keep only the executable name in installed/released manifests.
+		Linker:        filepath.Base(linker),
 		LinkArgs:      append([]string(nil), linkArgs...),
 		LinkPrefix:    linkPrefix,
 		LinkSuffix:    linkSuffix,

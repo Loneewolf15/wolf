@@ -4,9 +4,10 @@ import hashlib
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from promote_wolf_seed_release import PLATFORMS
-from smoke_wolf_seed_bundle import verify_release_checksums, smoke_bundle
+from smoke_wolf_seed_bundle import run_smoke_command, verify_release_checksums, smoke_bundle
 
 
 SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567"
@@ -57,6 +58,12 @@ class SmokeWolfSeedBundleTests(unittest.TestCase):
             "independently rebuilt from prior Wolf seed", "initialized from Go recovery"), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "not an independent"):
             smoke_bundle(self.release, "linux", SOURCE_SHA, self.root / "smoke")
+
+    @patch("smoke_wolf_seed_bundle.os.name", "nt")
+    @patch("smoke_wolf_seed_bundle.run", side_effect=RuntimeError("command failed (3221225781): wolf.exe"))
+    def test_explains_missing_windows_runtime_dll(self, _run) -> None:
+        with self.assertRaisesRegex(RuntimeError, "UCRT64 bin directory on PATH"):
+            run_smoke_command(["wolf.exe"], {})
 
 
 if __name__ == "__main__":

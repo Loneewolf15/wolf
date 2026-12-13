@@ -13,6 +13,19 @@ from promote_wolf_seed_release import PLATFORMS, read_provenance, sha256
 from verify_wolf_seed import extract_bundle, run
 
 
+def run_smoke_command(args: list[str], env: dict[str, str]) -> str:
+    try:
+        return run(args, env=env)
+    except RuntimeError as error:
+        if os.name == "nt" and "(3221225781)" in str(error):
+            raise RuntimeError(
+                "Windows could not load the compiler because a required runtime DLL is missing or has an incompatible ABI. "
+                "Put the matching MSYS2 UCRT64 bin directory on PATH, then retry. "
+                f"Original process error: {error}"
+            ) from error
+        raise
+
+
 def verify_release_checksums(release_dir: pathlib.Path) -> None:
     checksums: dict[str, str] = {}
     for line in (release_dir / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
@@ -92,13 +105,13 @@ def smoke_bundle(release_dir: pathlib.Path, platform: str, source_sha: str, work
     env = os.environ.copy()
     env["PATH"] = str(guard_dir) + os.pathsep + env.get("PATH", "")
     args = ["build", "--manifest", str(manifest), "--project", str(compiler_project), "--strict", "--no-opt"]
-    run([str(compiler_a), *args, "-o", str(generation_b), str(compiler_source)], env=env)
-    run([str(generation_b), *args, "-o", str(generation_c), str(compiler_source)], env=env)
+    run_smoke_command([str(compiler_a), *args, "-o", str(generation_b), str(compiler_source)], env)
+    run_smoke_command([str(generation_b), *args, "-o", str(generation_c), str(compiler_source)], env)
     hash_b, hash_c = sha256(generation_b), sha256(generation_c)
     if hash_b != hash_c or hash_c != compiler_hash:
         raise RuntimeError(f"released compiler rebuild mismatch: A={compiler_hash}, B={hash_b}, C={hash_c}")
-    run([str(generation_c), "build", "--manifest", str(manifest), "--project", str(project_dir), "--strict", "-o", str(fixture_output), str(fixture_source)], env=env)
-    output = run([str(fixture_output)], env=env)
+    run_smoke_command([str(generation_c), "build", "--manifest", str(manifest), "--project", str(project_dir), "--strict", "-o", str(fixture_output), str(fixture_source)], env)
+    output = run_smoke_command([str(fixture_output)], env)
     if output != "wolf-release-seed-ok":
         raise RuntimeError(f"released compiler fixture returned {output!r}")
     return f"{platform}: extracted seed rebuilt B=C=installed A ({hash_c}); Go-blocked fixture passed"
