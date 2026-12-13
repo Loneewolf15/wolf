@@ -36,8 +36,22 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm liburing-dev libcurl4-openssl-dev \
+          sudo apt-get install -y clang-15 llvm-15 liburing-dev libcurl4-openssl-dev \
             libsodium-dev libssl-dev libhiredis-dev libmariadb-dev pkg-config
+
+      - name: Select LLVM 15 tools on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          llvmBin="$RUNNER_TEMP/llvm-15-bin"
+          mkdir -p "$llvmBin"
+          for tool in llvm-as opt llc clang; do
+            ln -s "$(command -v "$tool-15")" "$llvmBin/$tool"
+          done
+          echo "$llvmBin" >> "$GITHUB_PATH"
+          for tool in llvm-as opt llc; do
+            "$llvmBin/$tool" --version | head -n 1
+          done
 
       - name: Set up Windows compiler dependencies
         if: runner.os == 'Windows'

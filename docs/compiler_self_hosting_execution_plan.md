@@ -60,7 +60,8 @@ unlock gate.
 - The first public Linux seed was built on Ubuntu 24.04 and required
   `GLIBC_2.38`, so it cannot start on Ubuntu 23.04 (`GLIBC_2.37`). Compiler
   self-host, seed rebuild, and release smoke jobs now use Ubuntu 22.04 as the
-  Linux artifact baseline. The first rebuild on that baseline may explicitly
+  Linux artifact baseline and install LLVM 15, which is available for Jammy and
+  supports the opaque-pointer IR Wolf emits. The first rebuild on that baseline may explicitly
   reinitialize from the attested Go-recovery bundle if its prior seed reports
   a missing `GLIBC_*` symbol version; provenance records that run as chain
   initialization, which the release promotion gate rejects. A later run must
