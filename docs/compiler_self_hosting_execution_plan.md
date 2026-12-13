@@ -65,7 +65,9 @@ unlock gate.
   reinitialize from the attested Go-recovery bundle if its prior seed reports
   a missing `GLIBC_*` symbol version; provenance records that run as chain
   initialization, which the release promotion gate rejects. A later run must
-  rebuild independently from the new compatible Wolf seed.
+  rebuild independently from the new compatible Wolf seed. The runtime's
+  io_uring accept and completion-ring code also now supports liburing 2.3,
+  falling back to re-armed single-shot accept if multishot accept is unavailable.
 - The current roadmap defines full self-hosting as milestones 0–5 passing in
   CI. Its own status says compiler feature parity and cross-platform gates
   remain open.

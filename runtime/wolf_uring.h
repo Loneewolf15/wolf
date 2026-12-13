@@ -18,6 +18,8 @@ typedef struct {
     wolf_uring_cb_t cb;
     void* ctx;
     int   is_send_zc;  /* 1 = SEND_ZC op — needs two CQEs before callback fires */
+    int   is_accept;   /* 1 = accept request; single-shot requests are re-armed */
+    int   heap_allocated; /* request was allocated with malloc, not an arena */
 } wolf_uring_req_t;
 
 typedef struct {

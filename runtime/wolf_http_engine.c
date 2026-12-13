@@ -1520,6 +1520,18 @@ static void on_recv_complete(int client_fd, void* ctx_ptr, int bytes_read) {
 }
 
 static void on_accept_complete(int server_fd, void* core_ptr, int client_fd) {
+#ifndef IORING_ACCEPT_MULTISHOT
+    /* Older liburing/kernel headers expose only single-shot accept. Re-arm
+     * before handling this completion so an error or rejected client does
+     * not stop the listener from accepting future connections. */
+    if (!__atomic_load_n(&wolf_engine_shutdown_flag, __ATOMIC_ACQUIRE)) {
+        WolfCore* accept_core = (WolfCore*)core_ptr;
+        if (wolf_uring_submit_accept(accept_core->sentinel->uring, server_fd,
+                                     on_accept_complete, accept_core, NULL) == 0) {
+            wolf_uring_flush(accept_core->sentinel->uring);
+        }
+    }
+#endif
     if (client_fd < 0) return;
     WolfCore* core = (WolfCore*)core_ptr;
 
