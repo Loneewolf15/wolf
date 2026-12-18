@@ -65,16 +65,17 @@ class BuildRunner {
                     if (wolf_str_ends_with($fullPath, "_test.wolf")) {
                         // skip
                     } else {
-                        // Compare the canonical paths first. The command-line source
-                        // may be relative while discovered paths are rooted at the project
-                        // directory (or may pass through a symlink).
                         var $isMainFile = false
                         if (wolf_path_dir($fullPath) == wolf_path_dir($mainFile) && wolf_file_basename($fullPath) == wolf_file_basename($mainFile)) {
                             $isMainFile = true
                         } else {
-                            var $canonicalFullPath = wolf_path_canonicalize($fullPath)
-                            if ($canonicalFullPath != nil && $canonicalFullPath == $mainFile) {
-                                $isMainFile = true
+                            // A same-named path may be an alias through a symlink or
+                            // relative project spelling. Canonicalize only those candidates.
+                            if (wolf_file_basename($fullPath) == wolf_file_basename($mainFile)) {
+                                var $canonicalFullPath = wolf_path_canonicalize($fullPath)
+                                if ($canonicalFullPath != nil && $canonicalFullPath == $mainFile) {
+                                    $isMainFile = true
+                                }
                             }
                         }
                         if ($isMainFile) {
