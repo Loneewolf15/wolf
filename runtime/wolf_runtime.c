@@ -7316,7 +7316,7 @@ int wolf_dir_exists(const char* path) {
 int wolf_path_is_absolute(const char* path) {
     if (!path || !*path) return 0;
 #ifdef _WIN32
-    if (isalpha((unsigned char)path[0]) && path[1] == '\\' &&
+    if (isalpha((unsigned char)path[0]) && path[1] == ':' &&
         (path[2] == '\\' || path[2] == '/')) return 1;
     return (path[0] == '\\' || path[0] == '/') &&
            (path[1] == '\\' || path[1] == '/');
