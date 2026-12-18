@@ -40,6 +40,12 @@ def is_glibc_compatibility_error(error: RuntimeError) -> bool:
     return "GLIBC_" in message and "not found" in message.lower()
 
 
+def is_missing_platform_seed_artifact(error: RuntimeError) -> bool:
+    """Identify prior workflow runs that predate the current platform artifact name."""
+    message = str(error).lower()
+    return "no artifact matches any of the names or patterns provided" in message
+
+
 def provenance_value(path: pathlib.Path, field: str) -> str:
     prefix = f"{field}:"
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -138,10 +144,22 @@ def main() -> int:
         raise RuntimeError("current compiler bundle hash does not match its attested provenance")
 
     selected_seed = prior_seed_run(args.source_sha)
+    chain_init_reason = "no prior Wolf seed"
     if selected_seed:
         seed_run, seed_sha = selected_seed
         seed_dir = args.workdir / "prior-seed"
-        download(seed_run, f"wolf-seed-{args.platform}", seed_dir)
+        try:
+            download(seed_run, f"wolf-seed-{args.platform}", seed_dir)
+        except RuntimeError as error:
+            if windows or not is_missing_platform_seed_artifact(error):
+                raise
+            # Historical seed runs used ubuntu-24.04 artifact names. The
+            # current Linux lane is ubuntu-22.04, so the old run has no
+            # compatible Linux seed artifact. Initialize this platform's
+            # chain once from its attested current CI bundle instead.
+            selected_seed = None
+            chain_init_reason = "no compatible prior Linux artifact"
+    if selected_seed:
         seed_archive = seed_dir / seed_name
         seed_provenance = seed_dir / "wolf-seed-provenance.txt"
         if not seed_archive.is_file() or not seed_provenance.is_file():
@@ -160,7 +178,7 @@ def main() -> int:
         seed_run = args.upstream_run
         seed_sha = args.source_sha
         seed_archive = current_archive
-        seed_origin = f"Go-recovery seed from Wolf CI run {seed_run} at {seed_sha} (chain initialization)"
+        seed_origin = f"Go-recovery seed from Wolf CI run {seed_run} at {seed_sha} (chain initialization: {chain_init_reason})"
         seed_workflow = "ci.yml"
 
     verify_attestation(seed_archive, seed_workflow)
