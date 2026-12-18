@@ -800,6 +800,7 @@ func (e *LLVMEmitter) Emit(program *ir.Program) string {
 	e.writeln("declare i1 @wolf_file_move(ptr, ptr)")
 	e.writeln("declare i32 @wolf_dir_create(ptr)")
 	e.writeln("declare i32 @wolf_path_is_absolute(ptr)")
+	e.writeln("declare ptr @wolf_path_canonicalize(ptr)")
 	e.writeln("declare ptr @wolf_host_target()")
 	e.writeln("declare ptr @wolf_path_join(ptr, ptr)")
 	e.writeln("declare ptr @wolf_path_dir(ptr)")

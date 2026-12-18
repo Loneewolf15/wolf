@@ -15,9 +15,11 @@ from promote_wolf_seed_release import PLATFORMS, read_provenance, sha256
 from verify_wolf_seed import extract_bundle, run
 
 
-def run_smoke_command(args: list[str], env: dict[str, str]) -> str:
+def run_smoke_command(
+    args: list[str], env: dict[str, str], cwd: pathlib.Path | None = None
+) -> str:
     try:
-        return run(args, env=env)
+        return run(args, env=env, cwd=cwd)
     except RuntimeError as error:
         if os.name == "nt" and "(3221225781)" in str(error):
             raise RuntimeError(
@@ -146,7 +148,33 @@ def smoke_bundle(release_dir: pathlib.Path, platform: str, source_sha: str, work
     output = run_smoke_command([str(fixture_output)], env)
     if output != "wolf-release-seed-ok":
         raise RuntimeError(f"released compiler fixture returned {output!r}")
-    return f"{platform}: extracted seed rebuilt B=C=installed A ({hash_c}); Go-blocked fixture passed"
+
+    # Use a relative entry path while --project provides the absolute project
+    # directory. Discovery must recognize both spellings as the same source,
+    # otherwise the entry's top-level statements execute twice.
+    relative_output = project_dir / ("fixture-relative.exe" if windows else "fixture-relative")
+    relative_source = ".\\main.wolf" if windows else "./main.wolf"
+    relative_args = [
+        "build",
+        "--manifest",
+        str(manifest),
+        "--project",
+        str(project_dir),
+        "--strict",
+    ]
+    run_smoke_command(
+        [str(compiler_c), *relative_args, "-o", str(relative_output), relative_source],
+        env,
+        cwd=project_dir,
+    )
+    relative_result = run_smoke_command([str(relative_output)], env, cwd=project_dir)
+    if relative_result != "wolf-release-seed-ok":
+        raise RuntimeError(f"relative-path fixture returned {relative_result!r}")
+
+    return (
+        f"{platform}: extracted seed rebuilt B=C=installed A ({hash_c}); "
+        "Go-blocked fixture passed with absolute and relative source paths"
+    )
 
 
 def main() -> int:

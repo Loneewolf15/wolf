@@ -172,6 +172,7 @@ class LLVMEmitter {
         $out = $out .. "declare i32 @wolf_file_copy(ptr, ptr)\n"
         $out = $out .. "declare i32 @wolf_dir_create(ptr)\n"
         $out = $out .. "declare i32 @wolf_path_is_absolute(ptr)\n"
+        $out = $out .. "declare ptr @wolf_path_canonicalize(ptr)\n"
         $out = $out .. "declare ptr @wolf_host_target()\n"
         $out = $out .. "declare i32 @wolf_dir_exists(ptr)\n"
         $out = $out .. "declare i32 @wolf_file_exists(ptr)\n"

@@ -65,10 +65,20 @@ class BuildRunner {
                     if (wolf_str_ends_with($fullPath, "_test.wolf")) {
                         // skip
                     } else {
-                        // Compare path components through the runtime helpers:
-                        // wolf_path_join uses native separators, while the CLI
-                        // may supply the same path with forward slashes on Windows.
+                        var $isMainFile = false
                         if (wolf_path_dir($fullPath) == wolf_path_dir($mainFile) && wolf_file_basename($fullPath) == wolf_file_basename($mainFile)) {
+                            $isMainFile = true
+                        } else {
+                            // A same-named path may be an alias through a symlink or
+                            // relative project spelling. Canonicalize only those candidates.
+                            if (wolf_file_basename($fullPath) == wolf_file_basename($mainFile)) {
+                                var $canonicalFullPath = wolf_path_canonicalize($fullPath)
+                                if ($canonicalFullPath != nil && $canonicalFullPath == $mainFile) {
+                                    $isMainFile = true
+                                }
+                            }
+                        }
+                        if ($isMainFile) {
                             // skip
                         } else {
                             if ($traceCompiler == "1") { print("[wolf-trace] parse start: " .. $fullPath) }
@@ -97,6 +107,14 @@ class BuildRunner {
     }
 
     public func AutoDiscover($dir, $mainFile, $mainAST) {
+        // Resolve the entry file once so relative CLI paths match the absolute paths
+        // produced while scanning the project tree. Keep the original path as a
+        // fallback for virtual or not-yet-materialized sources.
+        var $resolvedMainFile = wolf_path_canonicalize($mainFile)
+        if ($resolvedMainFile == nil) {
+            $resolvedMainFile = $mainFile
+        }
+
         var $hasImports = false
         if ($mainAST != nil) {
             var $n = count($mainAST->statements)
@@ -113,11 +131,11 @@ class BuildRunner {
         }
 
         if ($hasImports) {
-            return $this->crawlImports($dir, $mainFile, $mainAST)
+            return $this->crawlImports($dir, $resolvedMainFile, $mainAST)
         }
 
         var $visited = []
-        return $this->AutoDiscoverWithVisited($dir, $mainFile, $visited)
+        return $this->AutoDiscoverWithVisited($dir, $resolvedMainFile, $visited)
     }
 
     public func crawlImports($projectRoot, $mainFile, $mainAST) {
