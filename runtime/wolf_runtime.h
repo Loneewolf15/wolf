@@ -92,6 +92,8 @@ void* wolf_dir_remove_empty(const char* path);
 const char* wolf_build_temp_dir(const char* parent);
 int wolf_dir_create(const char* path);
 int wolf_path_is_absolute(const char* path);
+/* Return an absolute canonical path for an existing file, or NULL on failure. */
+const char* wolf_path_canonicalize(const char* path);
 const char* wolf_host_target(void);
 
 void*   wolf_map_create(void);
