@@ -323,10 +323,25 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or ($fixtureResult -join "`n").Trim() -ne 'wolf-bundle-ok') {
               throw "Extracted compiler fixture failed: exit=$LASTEXITCODE output=$fixtureResult"
             }
+            $relativeFixtureOutput = Join-Path $projectDir 'bundle-smoke-relative'
+            if ($env:RUNNER_OS -eq 'Windows') { $relativeFixtureOutput += '.exe' }
+            Push-Location $projectDir
+            try {
+              $relativeSource = if ($env:RUNNER_OS -eq 'Windows') { '.\main.wolf' } else { './main.wolf' }
+              $relativeBuild = & $generationC build --manifest $manifestPath --project $projectDir --strict -o $relativeFixtureOutput $relativeSource 2>&1
+              if ($LASTEXITCODE -ne 0) { throw "Relative-path fixture build failed: $relativeBuild" }
+              $relativeResult = & $relativeFixtureOutput 2>&1
+              if ($LASTEXITCODE -ne 0 -or ($relativeResult -join "`n").Trim() -ne 'wolf-bundle-ok') {
+                throw "Relative-path fixture failed: exit=$LASTEXITCODE output=$relativeResult"
+              }
+            } finally {
+              Pop-Location
+            }
           } finally {
             $env:PATH = $oldPath
           }
           "Go-blocked A-to-B-to-C bundle smoke: passed ($($fixtureResult -join ' '))" | Add-Content compiler-bootstrap-provenance.txt
+          "Relative entry-path regression (Linux/Windows native spelling): passed exactly once" | Add-Content compiler-bootstrap-provenance.txt
 
       - name: Upload compiler bootstrap provenance
         if: always()
