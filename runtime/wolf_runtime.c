@@ -7316,13 +7316,48 @@ int wolf_dir_exists(const char* path) {
 int wolf_path_is_absolute(const char* path) {
     if (!path || !*path) return 0;
 #ifdef _WIN32
-    if (isalpha((unsigned char)path[0]) && path[1] == ':' &&
+    if (isalpha((unsigned char)path[0]) && path[1] == '\\' &&
         (path[2] == '\\' || path[2] == '/')) return 1;
     return (path[0] == '\\' || path[0] == '/') &&
            (path[1] == '\\' || path[1] == '/');
 #else
     return path[0] == '/';
 #endif
+}
+
+/* Resolve an existing path to one stable, absolute spelling for comparisons.
+ * This keeps project discovery from compiling the entry source twice when the
+ * CLI spells it relatively and the directory walk finds it absolutely. */
+const char* wolf_path_canonicalize(const char* path) {
+    if (!path || !*path) return NULL;
+
+    char* resolved = NULL;
+#ifdef _WIN32
+    DWORD required = GetFullPathNameA(path, 0, NULL, NULL);
+    if (required == 0) return NULL;
+    size_t capacity = (size_t)required + 1;
+    char* buffer = (char*)malloc(capacity);
+    if (!buffer) return NULL;
+    DWORD written = GetFullPathNameA(path, (DWORD)capacity, buffer, NULL);
+    if (written == 0 || (size_t)written >= capacity) {
+        free(buffer);
+        return NULL;
+    }
+    resolved = buffer;
+#else
+    resolved = realpath(path, NULL);
+    if (!resolved) return NULL;
+#endif
+
+    size_t length = strlen(resolved);
+    char* result = (char*)wolf_req_alloc(length + 1);
+    if (!result) {
+        free(resolved);
+        return NULL;
+    }
+    memcpy(result, resolved, length + 1);
+    free(resolved);
+    return result;
 }
 
 const char* wolf_host_target(void) {
