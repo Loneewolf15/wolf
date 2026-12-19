@@ -565,6 +565,36 @@ runtime/compiler services in Wolf, or remove LLVM, native linker, and system
 library prerequisites. A packaged release with installation, upgrade,
 recovery, and end-user verification is still a separate gate.
 
+### Seed chain reinitialized for the path canonicalization runtime API
+
+The relative-entry-path fix added the runtime symbol
+`wolf_path_canonicalize`. The previously published seed predates that symbol,
+so it could not declare the call while compiling the updated compiler. Both
+platform seed jobs correctly rejected the old seed with an undefined LLVM
+symbol error; no independent-rebuild claim was made for that attempt.
+
+The verifier now recognizes this exact compatibility error and initializes
+the chain from the attested current CI compiler. It still blocks Go while Wolf
+builds B and C, compares B and C, builds and runs the fixture, and labels
+provenance as initialized from Go recovery. Unrelated errors do not trigger
+this fallback.
+
+This transition passed in [Wolf Seed Rebuild run
+50429944620](https://github.com/Loneewolf15/wolf/actions/runs/50429944620):
+
+- Linux x64: B = C SHA-256
+  `3e6589180cca8bb8b54b59d5219472aba5f0b23fc5f0f4c15a5959eb979bff13`;
+  Go-blocked fixture passed.
+- Windows x64: B = C SHA-256
+  `d4b5393726b9fef29a2d3a02e5f8f80e0c79123d2d0130df103d8ae807156bdd`;
+  Go-blocked fixture passed.
+- Both platform provenance files say `seed chain status: initialized from Go recovery`.
+
+**Next gate:** a later successful main-branch CI run must select this newly
+Wolf-built seed and rebuild B/C independently on Linux and Windows. Only that
+follow-up can restore the independent seed-chain status and unlock promotion
+of a release candidate.
+
 ## Next gate: promote verified Wolf seeds as a draft release
 
 The seed workflow currently produces short-lived CI artifacts. A manual
