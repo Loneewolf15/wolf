@@ -46,6 +46,16 @@ def is_missing_platform_seed_artifact(error: RuntimeError) -> bool:
     return "no artifact matches any of the names or patterns provided" in message
 
 
+def seed_reinitialization_reason(error: RuntimeError, platform: str) -> str | None:
+    """Return a narrowly recognized reason an older seed cannot build current sources."""
+    message = str(error).lower()
+    if "use of undefined value '@wolf_path_canonicalize'" in message:
+        return "prior seed predates runtime API wolf_path_canonicalize"
+    if platform == "ubuntu-22.04" and is_glibc_compatibility_error(error):
+        return "prior seed requires newer glibc"
+    return None
+
+
 def provenance_value(path: pathlib.Path, field: str) -> str:
     prefix = f"{field}:"
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -219,18 +229,23 @@ def main() -> int:
     try:
         run([str(seed_compiler), *base_args, "-o", str(generation_b), str(compiler_source)], env=env)
     except RuntimeError as error:
-        if windows or not selected_seed or not is_glibc_compatibility_error(error):
+        reason = seed_reinitialization_reason(error, args.platform)
+        if not selected_seed or reason is None:
             raise
-        # The historical Linux seed was built on Ubuntu 24.04 and cannot run
-        # on the new Ubuntu 22.04 compatibility baseline. Reinitialize once
-        # from the attested Go-recovery compiler; this run is explicitly
-        # marked as chain initialization and cannot be promoted as independent.
+        # A compiler source/runtime ABI change can make the previous Wolf seed
+        # too old to compile the current compiler. Reinitialize only for known,
+        # explicit compatibility errors, using the attested current CI compiler.
+        # Provenance marks this run as chain initialization; the following run
+        # must rebuild independently from this new Wolf-built seed.
+        selected_seed = None
+        chain_init_reason = reason
         seed_archive = current_archive
         seed_compiler = current_prefix / "bin" / compiler_name
         seed_origin = (
             f"Go-recovery seed from Wolf CI run {args.upstream_run} at {args.source_sha} "
-            "(chain initialization: prior seed requires newer glibc)"
+            f"(chain initialization: {reason})"
         )
+        seed_workflow = "ci.yml"
         run([str(seed_compiler), *base_args, "-o", str(generation_b), str(compiler_source)], env=env)
     run([str(generation_b), *base_args, "-o", str(generation_c), str(compiler_source)], env=env)
     hash_b, hash_c = sha256(generation_b), sha256(generation_c)
