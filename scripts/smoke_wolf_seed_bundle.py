@@ -163,7 +163,7 @@ def smoke_bundle(release_dir: pathlib.Path, platform: str, source_sha: str, work
         "--strict",
     ]
     run_smoke_command(
-        [str(compiler_c), *relative_args, "-o", str(relative_output), relative_source],
+        [str(generation_c), *relative_args, "-o", str(relative_output), relative_source],
         env,
         cwd=project_dir,
     )
