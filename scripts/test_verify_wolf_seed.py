@@ -16,6 +16,35 @@ class PriorSeedSelectionTests(unittest.TestCase):
     def test_does_not_treat_other_runtime_errors_as_glibc_mismatch(self):
         self.assertFalse(verify_wolf_seed.is_glibc_compatibility_error(RuntimeError("permission denied")))
 
+    def test_recognizes_prior_seed_missing_new_runtime_declaration(self):
+        error = RuntimeError("llvm-as: error: use of undefined value '@wolf_path_canonicalize'")
+        self.assertEqual(
+            verify_wolf_seed.seed_reinitialization_reason(error, "ubuntu-22.04"),
+            "prior seed predates runtime API wolf_path_canonicalize",
+        )
+        self.assertEqual(
+            verify_wolf_seed.seed_reinitialization_reason(error, "windows-2025"),
+            "prior seed predates runtime API wolf_path_canonicalize",
+        )
+
+    def test_only_reinitializes_for_known_seed_compatibility_errors(self):
+        self.assertEqual(
+            verify_wolf_seed.seed_reinitialization_reason(
+                RuntimeError("version 'GLIBC_2.38' not found"), "ubuntu-22.04"
+            ),
+            "prior seed requires newer glibc",
+        )
+        self.assertIsNone(
+            verify_wolf_seed.seed_reinitialization_reason(
+                RuntimeError("version 'GLIBC_2.38' not found"), "windows-2025"
+            )
+        )
+        self.assertIsNone(
+            verify_wolf_seed.seed_reinitialization_reason(
+                RuntimeError("permission denied"), "ubuntu-22.04"
+            )
+        )
+
     def test_recognizes_missing_prior_platform_artifact(self):
         error = RuntimeError("command failed: no artifact matches any of the names or patterns provided")
         self.assertTrue(verify_wolf_seed.is_missing_platform_seed_artifact(error))
